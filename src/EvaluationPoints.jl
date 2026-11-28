@@ -1,21 +1,34 @@
-const InterpolableFunction{M,A<:Function} = Interpolable{M,A}
-
-function Arrays.evaluate!(cache,f::InterpolableFunction,x::Point)
-  fx = evaluate!(cache,f.uh,x)
-  return fx
+# TODO: add to GridapROMs
+function Arrays.return_cache(k::Function,f::ParamBlock,x)
+  fi = testitem(f)
+  li = return_cache(k,fi,x)
+  fix = evaluate!(li,k,fi,x)
+  l = Vector{typeof(li)}(undef,param_length(f))
+  g = Vector{typeof(fix)}(undef,param_length(f))
+  for i in param_eachindex(f)
+    l[i] = return_cache(k,param_getindex(f,i),x)
+  end
+  GenericParamBlock(g),l
 end
 
-function Arrays.return_cache(f::InterpolableFunction,x::AbstractVector{<:Point})
-  fx = evaluate(f,testitem(x))
-  cache = 
-  return fx
+function Arrays.evaluate!(cache,k::Function,f::ParamBlock,x)
+  g,l = cache
+  for i in param_eachindex(f)
+    g.data[i] = evaluate!(l[i],k,param_getindex(f,i),x)
+  end
+  g
 end
 
 abstract type EvaluationPoints{D} end
 
 EvaluationPoints(args...) = @abstractmethod
 
-discretise(data,points::EvaluationPoints) = @abstractmethod
+function discretise(a,x::EvaluationPoints)
+  vals = interp(a,x)
+  dataset(vals)
+end
+
+interp(a,x::EvaluationPoints) = @abstractmethod
 
 struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
   points::A
@@ -39,11 +52,13 @@ for f in (:EvaluationPoints,:NodalPoints)
   end
 end
 
-function discretise(data,points::NodalPoints)
-  ah = Interpolable(data)
-  ax = evaluate(ah,points.points)
-  dataset(ax)
+function NodalPoints(a::Grid)
+  points = get_node_coordinates(a)
+  NodalPoints(points)
 end
+
+interp(a::CellField,x::NodalPoints) = a(x.points)
+interp(a::Function,x::NodalPoints) = map(x -> a(x),x.points)
 
 struct CellPoints{D,A<:AbstractVector{<:AbstractVector{<:Point{D}}}} <: EvaluationPoints{D}
   cellpoints::A
@@ -58,45 +73,68 @@ for f in (:EvaluationPoints,:CellPoints), T in (:Grid,:CellDatum,:Measure)
   end
 end
 
+interp(a::CellField,x::CellPoints) = collect1d(lazy_map(evaluate,get_data(a),x.cellpoints))
+interp(a::Function,x::CellPoints) = collect1d(lazy_map(x -> a(x),x.cellpoints))
+
 struct CellDofs{D,A<:CellDof} <: EvaluationPoints{D}
   celldofs::A
-  function CellDofs(celldofs::A) where A<:CellDof
-    D = _get_dim(testitem(get_data(dofs)))
-    new{D,A}(celldofs)
+  cellnode_ids::B
+  function CellDofs(celldofs_ref::CellDof,cellnode_ids::B) where B
+    celldofs_phys = change_domain(celldofs_ref,PhysicalDomain())
+    D = _get_dim(testitem(get_data(celldofs_phys)))
+    A = typeof(celldofs_phys)
+    new{D,A,B}(celldofs_phys,cellnode_ids)
   end
+end
+
+function interp(a::CellField,x::CellDofs)
+  cell_to_vals = a(x.celldofs)
+  points_to_vals = lazy_map(Broadcasting(Reindex(x.cellnode_ids)),get_data(cell_to_vals))
+  collect1d(points_to_vals)
+end
+
+function interp(a::Function,x::CellDofs)
+  trian = get_triangulation(x.celldofs)
+  cf = CellField(a,trian,DomainStyle(x.celldofs))
+  interp(cf,x)
 end
 
 function EvaluationPoints(V::FESpace)
   celldofs = get_fe_dof_basis(V)
   dof_basis = testitem(get_data(celldofs))
   isnodal = _is_nodal_dof(dof_basis)
-  isconfo = _is_conforming(V)
-  if isnodal && isconfo
-    NodalPoints(get_points(V))
-  elseif isconfo
-    CellPoints(get_triangulation(V))
+  if isnodal
+    NodalPoints(get_triangulation(V))
   else
-    CellDofs(celldofs)
+    cellnode_ids = get_cell_node_ids(V)
+    CellDofs(celldofs,cellnode_ids)
   end
+end
+
+# convert to dataset 
+
+function dataset()
+  
 end
 
 # utils
 
-_get_dim(x::Point{D}) where D = D
+function get_cell_node_ids(a)
+  get_cell_node_ids(get_triangulation(a))
+end
+
+function get_cell_node_ids(trian::Grid)
+  cell_map = get_cell_map(trian)
+  cell_reffe = get_cell_reffe(trian)
+  ctype_reffe,cell_ctype = compress_cell_data(cell_reffe)
+
+  ctype_ref_dof_basis = map(get_dof_basis,ctype_reffe)
+  ctype_ref_nodes = map(i->i.nodes,ctype_ref_dof_basis)
+  cell_ref_nodes = expand_cell_data(ctype_ref_nodes,cell_ctype)
+  lazy_map(evaluate,cell_map,cell_ref_nodes)
+end
+
+_get_dim(x::AbstractArray{<:Point{D}}) where D = D
 _get_dim(basis::AbstractArray{<:Dof}) = _get_dim(get_nodes(basis))
 
-_is_nodal_dof(basis::AbstractArray{T}) where T = isa(T,PointValue)
-
-function _is_conforming(V::FESpace)
-  ids = get_cell_dof_ids(V)
-  cache = array_cache(ids)
-  seen = Set{Int}()
-  for cell in eachindex(ids)
-    cell_ids = getindex!(cache,ids,cell)
-    for dof in cell_ids
-      dof in seen && return true
-      push!(seen,dof)
-    end
-  end
-  return false
-end
+_is_nodal_dof(basis::AbstractArray{T}) where T = T <: PointValue

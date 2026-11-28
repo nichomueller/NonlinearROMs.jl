@@ -63,6 +63,8 @@ using GridapROMs.Utils
 
 import DataStructures: OrderedDict
 import Gridap.Fields: GenericField
+import Gridap.Geometry: Grid
+import Gridap.ReferenceFEs: PointValue
 import GridapROMs.ParamODEs: TransientParamFESolution
 import GridapROMs.RBSteady: get_interpolation,allocate_coefficient,allocate_hyper_reduction,allocate_hypred_cache
 import Lux: AbstractLuxLayer
@@ -105,6 +107,13 @@ export scatter_data
 export attention
 export build_graph
 include("GraphsInterface.jl")
+
+export EvaluationPoints
+export NodalPoints
+export CellPoints
+export CellDofs
+export discretise
+include("EvaluationPoints.jl")
 
 export DiscreteSpace
 export TrainingSpace
