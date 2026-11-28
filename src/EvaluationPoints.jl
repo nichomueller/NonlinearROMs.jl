@@ -19,10 +19,32 @@ function Arrays.evaluate!(cache,k::Function,f::ParamBlock,x)
   g
 end
 
+"""
+    abstract type EvaluationPoints{D} end
+
+Set of points in `R^D` where data (inputs, reference outputs) is sampled and the
+network is evaluated. Evaluation points are only a sampling strategy: they carry
+no DoF information. `interp(a,x)` returns the *point values* of `a` (scalars or
+`VectorValue`s), and the FE spaces only come into play through the projections
+of the network outputs/reference outputs onto the projection/loss spaces.
+
+Subtypes:
+- [`NodalPoints`](@ref): a flat set of points, each sampled once (e.g. the nodes
+  of a conforming Lagrangian space, or arbitrary user-provided points);
+- [`CellPoints`](@ref): points grouped by cell, sampled cell by cell (quadrature
+  points, the nodes of a DG space, the moment quadrature nodes of a Raviart-Thomas
+  or Nédélec space); points shared by several cells are sampled once per cell.
+"""
 abstract type EvaluationPoints{D} end
 
 EvaluationPoints(args...) = @abstractmethod
 
+"""
+    discretise(a,x::EvaluationPoints)
+
+Samples `a` (a `CellField`, a function of the coordinates, or a parameterised
+version of either) at the points `x`, and converts the point values to a dataset.
+"""
 function discretise(a,x::EvaluationPoints)
   vals = interp(a,x)
   dataset(vals)
@@ -30,111 +52,153 @@ end
 
 interp(a,x::EvaluationPoints) = @abstractmethod
 
+"""
+    struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
+      points::A
+    end
+
+A flat set of points, unrelated to any triangulation. Built from a vector of
+`Point`s, from a `(D,N)` array of coordinates (channels first, as all the data of
+this package), from the nodes of a `Grid`, or from a conforming Lagrangian space
+(its free DoF nodes, see [`EvaluationPoints(::SingleFieldFESpace)`](@ref)).
+"""
 struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
   points::A
 end
 
-function EvaluationPoints(points::AbstractVector{<:Point})
+function NodalPoints(x::AbstractMatrix{<:Real})
+  D = size(x,1)
+  points = map(i -> Point(ntuple(d -> x[d,i],D)),axes(x,2))
   NodalPoints(points)
 end
 
-for f in (:EvaluationPoints,:NodalPoints)
-  @eval begin
-    function $f(x::AbstractArray{T,D}) where {T,D}
-      msg = """
-      Unsupported type of points. EvaluationPoints can only be constructed from a vector 
-      of Point objects or an array of coordinates with isbits eltype. 
-      """
-      isbits(T) || @notimplemented msg
-      points = map(Point,eachslice(x,dims=1))
-      NodalPoints(points)
-    end
-  end
-end
+NodalPoints(a::Grid) = NodalPoints(collect(get_node_coordinates(a)))
 
-function NodalPoints(a::Grid)
-  points = get_node_coordinates(a)
-  NodalPoints(points)
-end
+EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
+EvaluationPoints(x::AbstractMatrix{<:Real}) = NodalPoints(x)
 
+# evaluating a CellField at arbitrary points requires a cell search
 interp(a::CellField,x::NodalPoints) = a(x.points)
-interp(a::Function,x::NodalPoints) = map(x -> a(x),x.points)
+interp(a::Function,x::NodalPoints) = map(a,x.points)
 
-struct CellPoints{D,A<:AbstractVector{<:AbstractVector{<:Point{D}}}} <: EvaluationPoints{D}
-  cellpoints::A
+"""
+    struct CellPoints{D,A<:CellPoint} <: EvaluationPoints{D}
+      cellpoint::A
+    end
+
+Points grouped by cell, stored as a Gridap `CellPoint` (which keeps the
+triangulation and the domain the points are expressed in). Values are computed
+cell by cell and flattened, so a point shared by `n` cells (e.g. a DG node at a
+vertex, or a moment node on a face) yields `n` values, one per cell: nothing is
+merged, and discontinuous fields are represented exactly.
+
+Built from a `Triangulation` or `Grid` (the cell vertices), a `Measure` (the
+quadrature points), or any `CellDatum` with cell points, e.g. the `CellDof` of
+an FE space (its DoF basis nodes).
+"""
+struct CellPoints{D,A<:CellPoint} <: EvaluationPoints{D}
+  cellpoint::A
+  function CellPoints(cellpoint::A) where A<:CellPoint
+    D = num_point_dims(get_triangulation(cellpoint))
+    new{D,A}(cellpoint)
+  end
 end
 
 for f in (:EvaluationPoints,:CellPoints), T in (:Grid,:CellDatum,:Measure)
   @eval begin
-    function $f(a::$T)
-      x = get_cell_points(a)
-      CellPoints(get_data(x))
-    end
+    $f(a::$T) = CellPoints(get_cell_points(a))
   end
 end
 
-interp(a::CellField,x::CellPoints) = collect1d(lazy_map(evaluate,get_data(a),x.cellpoints))
-interp(a::Function,x::CellPoints) = collect1d(lazy_map(x -> a(x),x.cellpoints))
-
-struct CellDofs{D,A<:CellDof} <: EvaluationPoints{D}
-  celldofs::A
-  cellnode_ids::B
-  function CellDofs(celldofs_ref::CellDof,cellnode_ids::B) where B
-    celldofs_phys = change_domain(celldofs_ref,PhysicalDomain())
-    D = _get_dim(testitem(get_data(celldofs_phys)))
-    A = typeof(celldofs_phys)
-    new{D,A,B}(celldofs_phys,cellnode_ids)
-  end
+# physical coordinates, per cell
+function get_cell_coordinates(x::CellPoints)
+  get_data(change_domain(x.cellpoint,PhysicalDomain()))
 end
 
-function interp(a::CellField,x::CellDofs)
-  cell_to_vals = a(x.celldofs)
-  points_to_vals = lazy_map(Broadcasting(Reindex(x.cellnode_ids)),get_data(cell_to_vals))
-  collect1d(points_to_vals)
-end
+# CellField evaluation at a CellPoint handles the domains (reference/physical)
+interp(a::CellField,x::CellPoints) = collect1d(a(x.cellpoint))
+interp(a::Function,x::CellPoints) = collect1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
 
-function interp(a::Function,x::CellDofs)
-  trian = get_triangulation(x.celldofs)
-  cf = CellField(a,trian,DomainStyle(x.celldofs))
-  interp(cf,x)
-end
+"""
+    EvaluationPoints(V::SingleFieldFESpace) -> EvaluationPoints
 
-function EvaluationPoints(V::FESpace)
+The points needed to represent a function of `V`:
+- conforming Lagrangian spaces: the free DoF nodes, as [`NodalPoints`](@ref)
+  (one value per node, which is what nodal interpolation onto `V` needs);
+- any other space: the nodes of the DoF basis, cell by cell, as
+  [`CellPoints`](@ref). For DG spaces these are the per-cell Lagrangian nodes
+  (coincident nodes of different cells are not merged); for moment-based spaces
+  (Raviart-Thomas, Nédélec) they are the quadrature nodes of the moments.
+
+Only the points are kept: mapping point values to the DoFs of `V` (nodal
+interpolation, moments) is the job of the projection onto `V`.
+"""
+function EvaluationPoints(V::SingleFieldFESpace)
   celldofs = get_fe_dof_basis(V)
   dof_basis = testitem(get_data(celldofs))
-  isnodal = _is_nodal_dof(dof_basis)
-  if isnodal
-    NodalPoints(get_triangulation(V))
+  if _is_nodal_dof(dof_basis) && _is_conforming(V)
+    NodalPoints(get_coords(V))
   else
-    cellnode_ids = get_cell_node_ids(V)
-    CellDofs(celldofs,cellnode_ids)
+    CellPoints(celldofs)
   end
 end
 
-# convert to dataset 
+# convert to dataset
 
-function dataset()
-  
+function dataset(a::AbstractArray{T}) where T
+  @notimplementedif !isbits(T)
+  return reshape(a,1,length(a),1)
+end
+
+function dataset(a::AbstractArray{<:Point{D}}) where D
+  data = zeros(TData,D,length(a),1)
+  @inbounds for i in eachindex(a)
+    for d in 1:D
+      data[d,i,1] = a[i].data[d]
+    end
+  end
+  return data
+end
+
+function dataset(a::AbstractArray{<:ParamBlocks{T}}) where T
+  K = param_length(first(a))
+  data = zeros(TData,1,length(a),K)
+  @inbounds for i in eachindex(a)
+    for k in 1:K
+      data[1,i,k] = param_getindex(a[i],k)
+    end
+  end
+  return data
+end
+
+function dataset(a::AbstractArray{<:ParamBlocks{<:Point{D}}}) where D
+  K = param_length(first(a))
+  data = zeros(TData,D,length(a),K)
+  @inbounds for i in eachindex(a)
+    for k in 1:K
+      aik = param_getindex(a[i],k)
+      for d in 1:D
+        data[d,i,k] = aik.data[d]
+      end
+    end
+  end
+  return data
 end
 
 # utils
 
-function get_cell_node_ids(a)
-  get_cell_node_ids(get_triangulation(a))
-end
-
-function get_cell_node_ids(trian::Grid)
-  cell_map = get_cell_map(trian)
-  cell_reffe = get_cell_reffe(trian)
-  ctype_reffe,cell_ctype = compress_cell_data(cell_reffe)
-
-  ctype_ref_dof_basis = map(get_dof_basis,ctype_reffe)
-  ctype_ref_nodes = map(i->i.nodes,ctype_ref_dof_basis)
-  cell_ref_nodes = expand_cell_data(ctype_ref_nodes,cell_ctype)
-  lazy_map(evaluate,cell_map,cell_ref_nodes)
-end
-
-_get_dim(x::AbstractArray{<:Point{D}}) where D = D
-_get_dim(basis::AbstractArray{<:Dof}) = _get_dim(get_nodes(basis))
-
 _is_nodal_dof(basis::AbstractArray{T}) where T = T <: PointValue
+
+function _is_conforming(V::FESpace)
+  ids = get_cell_dof_ids(V)
+  cache = array_cache(ids)
+  touched = Set{Int}()
+  for cell in eachindex(ids)
+    cell_ids = getindex!(cache,ids,cell)
+    for dof in cell_ids
+      dof in touched && return true
+      push!(touched,dof)
+    end
+  end
+  return false
+end

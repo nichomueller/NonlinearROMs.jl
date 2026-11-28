@@ -38,8 +38,8 @@ struct DataFormatter{A,B,C,D,E<:NormStyle}
   pass_coords::Val{A}
   pass_features::Val{B}
   pass_new_data::Val{C}
-  norm_style::E
   sampler::Sampler{D}
+  norm_style::E
   shared_coords::Bool
 end
 
@@ -47,23 +47,23 @@ function DataFormatter(
   pass_coords::Val{A},
   pass_features::Val{B},
   pass_new_data::Val{C},
-  norm_style::E,
-  sampler::Sampler{D}
+  sampler::Sampler{D},
+  norm_style::E
   ) where {A,B,C,D,E<:NormStyle}
 
-  DataFormatter(pass_coords,pass_features,pass_new_data,norm_style,sampler,false)
+  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style,false)
 end
 
 function DataFormatter(;
   pass_coords=Val{true}(),
   pass_features=Val{true}(),
   pass_new_data=Val{false}(),
-  norm_style=NormStyle(),
   sampler=Sampler(),
+  norm_style=NormStyle(),
   shared_coords::Bool=false
   )
 
-  DataFormatter(pass_coords,pass_features,pass_new_data,norm_style,sampler,shared_coords)
+  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style,shared_coords)
 end
 
 # Constructors for the 3 formulations of Kovachki et al. (Sec. 3, Eqs. 7, 8, 9):

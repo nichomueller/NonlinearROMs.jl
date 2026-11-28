@@ -111,7 +111,6 @@ include("GraphsInterface.jl")
 export EvaluationPoints
 export NodalPoints
 export CellPoints
-export CellDofs
 export discretise
 include("EvaluationPoints.jl")
 
