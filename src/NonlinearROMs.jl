@@ -44,6 +44,7 @@ using Gridap.Algebra
 using Gridap.Arrays
 using Gridap.CellData
 using Gridap.FESpaces
+using Gridap.Fields
 using Gridap.Geometry
 using Gridap.Helpers
 using Gridap.MultiField
@@ -66,7 +67,7 @@ import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid
 import Gridap.ReferenceFEs: PointValue
 import GridapROMs.ParamODEs: TransientParamFESolution
-import GridapROMs.RBSteady: get_interpolation,allocate_coefficient,allocate_hyper_reduction,allocate_hypred_cache
+import GridapROMs.RBSteady: Projection
 import Lux: AbstractLuxLayer
 import Random: AbstractRNG
 import SparseArrays: AbstractSparseMatrix
@@ -113,6 +114,15 @@ export NodalPoints
 export CellPoints
 export discretise
 include("EvaluationPoints.jl")
+
+export IndicatorField
+export IndicatorBasis
+export NeuralProjection
+export NoProjection
+export LinearProjection
+export indicator_basis
+export build_projection
+include("NeuralProjections.jl")
 
 export DiscreteSpace
 export TrainingSpace

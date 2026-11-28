@@ -139,8 +139,20 @@ function EvaluationPoints(V::SingleFieldFESpace)
   if _is_nodal_dof(dof_basis) && _is_conforming(V)
     NodalPoints(get_coords(V))
   else
-    CellPoints(celldofs)
+    CellPoints(get_cell_dof_points(celldofs))
   end
+end
+
+"""
+    get_cell_dof_points(celldofs::CellDof) -> CellPoint
+
+The nodes of the DoF basis of every cell, in the domain of `celldofs`. Unlike
+`get_cell_points(celldofs)`, it also handles the DoF bases Gridap wraps (e.g. the
+Piola-mapped, sign-corrected moment DoFs of Raviart-Thomas spaces).
+"""
+function get_cell_dof_points(celldofs::CellDof)
+  cell_nodes = lazy_map(_dof_nodes,get_data(celldofs))
+  CellPoint(cell_nodes,get_triangulation(celldofs),DomainStyle(celldofs))
 end
 
 # convert to dataset
@@ -160,7 +172,7 @@ function dataset(a::AbstractArray{<:Point{D}}) where D
   return data
 end
 
-function dataset(a::AbstractArray{<:ParamBlocks{T}}) where T
+function dataset(a::AbstractArray{<:ParamBlock{T}}) where T
   K = param_length(first(a))
   data = zeros(TData,1,length(a),K)
   @inbounds for i in eachindex(a)
@@ -171,7 +183,7 @@ function dataset(a::AbstractArray{<:ParamBlocks{T}}) where T
   return data
 end
 
-function dataset(a::AbstractArray{<:ParamBlocks{<:Point{D}}}) where D
+function dataset(a::AbstractArray{<:ParamBlock{<:Point{D}}}) where D
   K = param_length(first(a))
   data = zeros(TData,D,length(a),K)
   @inbounds for i in eachindex(a)
@@ -188,6 +200,14 @@ end
 # utils
 
 _is_nodal_dof(basis::AbstractArray{T}) where T = T <: PointValue
+
+_dof_type(b::LagrangianDofBasis{P,V}) where {P,V} = eltype(V)
+_dof_type(b::ReferenceFEs.LinearCombinationDofVector) = _dof_type(b.predofs)
+_dof_type(b::ReferenceFEs.MappedDofBasis) = _dof_type(b.dofs)
+
+_dof_nodes(b::AbstractVector{<:Dof}) = get_nodes(b)
+_dof_nodes(b::ReferenceFEs.LinearCombinationDofVector) = _dof_nodes(b.predofs)
+_dof_nodes(b::ReferenceFEs.MappedDofBasis) = _dof_nodes(b.dofs)
 
 function _is_conforming(V::FESpace)
   ids = get_cell_dof_ids(V)
