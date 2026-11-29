@@ -118,13 +118,14 @@ function build_projection(space::FESpace,points::EvaluationPoints)
 
   cellrows = get_cell_dof_ids(space)
   cellcols = lazy_map(evaluate,projids,get_data(xphys))
-  cellvals = lazy_map(evaluate,get_data(celldofs),projbasis)
+  cellvals = lazy_map(DofEvaluationMap(),get_data(celldofs),projbasis)
   
   cachei = array_cache(cellrows)
   cachej = array_cache(cellcols)
   cachev = array_cache(cellvals)
 
-  m = num_free_dofs(space)
+  m = num_dofs(space)
+  mf = num_free_dofs(space)
   n = num_ids(projids)
   I = Int[]
   J = Int[]
@@ -136,8 +137,8 @@ function build_projection(space::FESpace,points::EvaluationPoints)
     nids = (length(rows),length(cols))
     for ij in CartesianIndices(nids)
       i,j = Tuple(ij)
-      (rows[i] < 0 || cols[j] == 0 || iszero(vals[i,j])) && continue
-      push!(I,rows[i])
+      (cols[j] == 0 || iszero(vals[i,j])) && continue
+      push!(I,to_mf_dof(rows[i],mf))
       push!(J,cols[j])
       push!(V,vals[i,j])
     end
@@ -146,10 +147,34 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
+function num_dofs(space::FESpace)
+  num_free_dofs(space) + num_dirichlet_dofs(space)
+end
+
+function get_diri_values(space::FESpace)
+  ndofs = num_dofs(space)
+  nfdofs = num_free_dofs(space)
+  dv = get_dirichlet_values(space)
+  diri_vals = similar(dv,TData,ndofs)
+  nfdofs == ndofs && return diri_vals
+  cellids = get_cell_dof_ids(space)
+  cache = array_cache(cellids)
+  _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
+  diri_vals
+end
+
 abstract type NeuralProjection <: Function end
 
 interpolate(a::NeuralProjection,data) = @notimplemented
-interpolate(a::NeuralProjection,data::AbstractInputData) = @abstractmethod
+
+function interpolate(a::NeuralProjection,data::AbstractInputData)
+  D,N,K = size(data)
+  mat = reshape(data,D*N,K)
+  amat = apply_interpolation(a,mat)
+  reshape(amat,D,:,K)
+end
+
+apply_interpolation(a::NeuralProjection,x) = @abstractmethod
 
 Projection(args...) = @abstractmethod
 L2Projection(args...;kwargs...) = @abstractmethod
@@ -158,17 +183,22 @@ struct NoProjection <: NeuralProjection end
 
 Projection() = NoProjection()
 
-interpolate(::NoProjection,data::AbstractInputData) = data
+apply_interpolation(::NoProjection,x) = x
 
-struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C<:AbstractMatrix} <: NeuralProjection
+Base.:∘(a::NoProjection,b::NeuralProjection) = b
+Base.:∘(a::NeuralProjection,b::NoProjection) = a
+
+struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C<:AbstractMatrix,D} <: NeuralProjection
   space::A
   points::B
   projection::C
+  dirichlet::D
 end
 
 function Projection(space::FESpace,points::EvaluationPoints)
   P = build_projection(space,points)
-  LinearProjection(space,points,P)
+  diri = get_diri_values(space)
+  LinearProjection(space,points,P,diri)
 end
 
 function L2Projection(space::FESpace,points::EvaluationPoints;lumped=true)
@@ -178,10 +208,34 @@ function L2Projection(space::FESpace,points::EvaluationPoints;lumped=true)
     M = assemble_operator(L2(),space)
   end
   P = build_projection(space,points)
-  LinearProjection(space,points,M \ P)
+  diri = get_diri_values(space)
+  LinearProjection(space,points,M \ P,diri)
+end
+
+apply_interpolation(a::LinearProjection,x) = a.projection * x + a.dirichlet
+
+function Base.:∘(a::LinearProjection,b::LinearProjection)
+  # A = ndofs_b x npoints_b 
+  # B = ndofs_b x npoints_a
+  # C = ndofs_a x npoints_a
+  # ndofs_a x npoints_b = C * B' * A
+  Pb2b = b.projection
+  Pb2a = build_projection(b.space,a.points)
+  Pa2a = a.projection
+  change_basis = Pa2a * Pb2a'
+
+  P = change_basis * Pb2b
+  d = change_basis * b.dirichlet + a.dirichlet
+  
+  LinearProjection(a.space,b.points,P,d)
 end
 
 # utils
+
+struct DofEvaluationMap <: Map end
+
+Arrays.return_cache(::DofEvaluationMap,dofs,field) = return_cache(dofs,field)
+Arrays.evaluate!(cache,::DofEvaluationMap,dofs,field) = evaluate!(cache,dofs,field)
 
 for T in (:LinearCombinationDofVector,:MappedDofBasis)
   @eval begin
@@ -217,6 +271,42 @@ function _one(::Type{T},c::Int) where T<:MultiValue
   S = eltype(T)
   nc = num_indep_components(T)
   T(ntuple(k -> k == c ? one(S) : zero(S),Val(nc)))
+end
+
+function _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
+  for cell in eachindex(cellids)
+    dofs = getindex!(cache,cellids,cell)
+    for dof in dofs
+      if dof < 0
+        diri_vals[to_mf_dof(dof,nfdofs)] = dv[-dof]
+      end
+    end
+  end
+end
+
+function _get_diri_values!(
+  diri_vals::ConsecutiveParamVector,
+  cache,dv,cellids,nfdofs
+  )
+
+  for cell in eachindex(cellids)
+    dofs = getindex!(cache,cellids,cell)
+    for dof in dofs
+      if dof < 0
+        for l in param_eachindex(diri_vals)
+          diri_vals.data[to_mf_dof(dof,nfdofs),l] = dv.data[-dof,l]
+        end
+      end
+    end
+  end
+end
+
+function to_mf_dof(dof::Int,nfree::Int)
+  if dof > 0
+    return dof
+  else
+    return nfree - dof
+  end
 end
 
 function get_lumped_mass(V::SingleFieldFESpace)
