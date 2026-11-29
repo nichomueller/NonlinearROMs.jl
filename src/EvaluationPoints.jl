@@ -201,7 +201,8 @@ end
 
 _is_nodal_dof(basis::AbstractArray{T}) where T = T <: PointValue
 
-_dof_type(b::LagrangianDofBasis{P,V}) where {P,V} = eltype(V)
+_dof_type(b::LagrangianDofBasis{P,V}) where {P,V} = V
+_dof_type(b::ReferenceFEs.MomentBasedDofBasis{P,V}) where {P,V} = V
 _dof_type(b::ReferenceFEs.LinearCombinationDofVector) = _dof_type(b.predofs)
 _dof_type(b::ReferenceFEs.MappedDofBasis) = _dof_type(b.dofs)
 
