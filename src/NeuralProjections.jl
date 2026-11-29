@@ -21,7 +21,7 @@ struct IndicatorBasis{T} <: AbstractVector{IndicatorField{T}}
   nnodes::Int
 end
 
-Base.length(a::IndicatorBasis{T}) where T = a.nnodes*num_indep_components(T)
+Base.size(a::IndicatorBasis{T}) where T = (a.nnodes*num_indep_components(T),)
 
 function Base.getindex(a::IndicatorBasis{T},i::Int) where T
   nc = num_indep_components(T)
@@ -30,7 +30,7 @@ end
 
 function IndicatorBasis(celldofs::CellDof)
   dof = testitem(get_data(celldofs))
-  nnodes = length(get_nodes(dof))
+  nnodes = length(_dof_nodes(dof))
   ncells = length(get_data(celldofs))
   T = _dof_type(dof)
   Fill(IndicatorBasis{T}(nnodes),ncells)
@@ -53,33 +53,52 @@ function Arrays.evaluate!(cache,::IndicatorBasis{T},x::AbstractVector{<:Point}) 
 end
 
 # fetches the column ids 
-struct EvaluationPointsIds{T,A<:EvaluationPoints,M} <: Map
+struct EvaluationPointsIds{T,A<:AbstractVector{<:Point},M} <: Map
   points::A
-  searchmethod::M
-  
-  function EvaluationPointsIds{T}(
-    points::A;
-    tol=1e-10,
-    searchmethod::M=KDTreeSearch(;tol=tol)
-    ) where {T,A,M}
+  tol::M
 
-    new{T,A,M}(points,searchmethod)
+  function EvaluationPointsIds{T}(points::A;tol::M=1e-10) where {T,A,M}
+    new{T,A,M}(points,tol)
   end
 end
 
-function Arrays.return_cache(k::EvaluationPointsIds,x::AbstractVector{<:Point})
-  CachedArray(zeros(Int,length(x)))
+function EvaluationPointsIds(x::NodalPoints,celldofs::CellDof;kwargs...)
+  dofs = get_data(celldofs)
+  dof = testitem(dofs)
+  T = _dof_type(dof)
+  ncells = length(dofs)
+  k = EvaluationPointsIds{T}(x.points;kwargs...)
+  Fill(k,ncells)
 end
 
-function Arrays.evaluate!(cache,k::EvaluationPointsIds,x::AbstractVector{<:Point})
-  p = k.points
-  setsize!(cache,(length(x),))
+function EvaluationPointsIds(x::CellPoints,celldofs::CellDof;kwargs...)
+  dofs = get_data(celldofs)
+  dof = testitem(dofs)
+  T = _dof_type(dof)
+  lazy_map(x -> EvaluationPointsIds{T}(x;kwargs...),get_cell_coordinates(x))
+end
+
+function num_ids(k::EvaluationPointsIds{T}) where T
+  nc = num_indep_components(T)
+  length(k.points)*nc
+end
+
+function Arrays.return_cache(k::EvaluationPointsIds{T},x::AbstractVector{<:Point}) where T
+  nc = num_indep_components(T)
+  CachedArray(zeros(Int32,length(x)*nc))
+end
+
+function Arrays.evaluate!(cache,k::EvaluationPointsIds{T},x::AbstractVector{<:Point}) where T
+  nc = num_indep_components(T)
+  setsize!(cache,(length(x)*nc,))
   r = cache.array
   fill!(r,0)
   for (i,xi) in enumerate(x)
-    for (l,xl) in enumerate(p.points)
+    for (l,xl) in enumerate(k.points)
       if norm(xi-xl) ≤ k.tol
-        r[i] = l#1 + (l-1)*nc
+        for c in 1:nc
+          r[(i-1)*nc+c] = c + (l-1)*nc
+        end
         break
       end
     end
@@ -87,17 +106,42 @@ function Arrays.evaluate!(cache,k::EvaluationPointsIds,x::AbstractVector{<:Point
   r
 end
 
-function build_projector(space::FESpace,points::EvaluationPoints)
+function build_projection(space::FESpace,points::EvaluationPoints)
   celldofs = get_fe_dof_basis(space)
   projbasis = IndicatorBasis(celldofs)
-  projids = EvaluationPointsIds(points)
+  projids = EvaluationPointsIds(points,celldofs)
 
   xref = get_cell_dof_points(celldofs)
   xphys = change_domain(xref,PhysicalDomain())
 
+  cellrows = get_cell_dof_ids(space)
+  cellcols = lazy_map(evaluate,projids,get_data(xphys))
   cellvals = lazy_map(evaluate,get_data(celldofs),projbasis)
-  cellids  = lazy_map(projids,get_data(xphys))
-  # to be continued
+  
+  cachei = array_cache(cellrows)
+  cachej = array_cache(cellcols)
+  cachev = array_cache(cellvals)
+
+  m = num_free_dofs(space)
+  n = num_ids(projids)
+  I = Int[]
+  J = Int[]
+  V = TData[]
+  for cell in eachindex(cellvals)
+    rows = getindex!(cachei,cellrows,cell)
+    cols = getindex!(cachej,cellcols,cell)
+    vals = getindex!(cachev,cellvals,cell)
+    nids = (length(rows),length(cols))
+    for ij in CartesianIndices(nids)
+      i,j = Tuple(ij)
+      (rows[i] < 0 || cols[j] == 0 || iszero(vals[i,j])) && continue
+      push!(I,rows[i])
+      push!(J,cols[j])
+      push!(V,vals[i,j])
+    end
+  end
+
+  return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
 # utils

@@ -120,7 +120,7 @@ export IndicatorBasis
 export NeuralProjection
 export NoProjection
 export LinearProjection
-export indicator_basis
+export EvaluationPointsIds
 export build_projection
 include("NeuralProjections.jl")
 
