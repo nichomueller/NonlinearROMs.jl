@@ -81,6 +81,9 @@ EvaluationPoints(x::AbstractMatrix{<:Real}) = NodalPoints(x)
 interp(a::CellField,x::NodalPoints) = a(x.points)
 interp(a::Function,x::NodalPoints) = map(a,x.points)
 
+get_points(x::NodalPoints) = x.points
+num_points(x::NodalPoints) = length(x.points)
+
 """
     struct CellPoints{D,A<:CellPoint} <: EvaluationPoints{D}
       cellpoint::A
@@ -118,6 +121,10 @@ end
 # CellField evaluation at a CellPoint handles the domains (reference/physical)
 interp(a::CellField,x::CellPoints) = collect1d(a(x.cellpoint))
 interp(a::Function,x::CellPoints) = collect1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
+
+# flattened cell by cell (the order of the point ids, see _compute_offsets)
+get_points(x::CellPoints) = collect1d(get_cell_coordinates(x))
+num_points(x::CellPoints) = sum(length,get_cell_coordinates(x);init=0)
 
 """
     EvaluationPoints(V::SingleFieldFESpace) -> EvaluationPoints

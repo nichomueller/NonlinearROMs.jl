@@ -150,83 +150,65 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
-struct NodalEvalMap{A,B,C} <: Map
-  basis::A 
-  points::B
-  cellpids::C
+# evaluation matrix: DoFs of a space → values at evaluation points
+
+# per cell: global ids of the evaluation points lying in the cell
+function _cell_to_point_ids(space::FESpace,x::CellPoints)
+  ncells = num_cells(get_triangulation(space))
+  cell_points = get_cell_coordinates(x)
+  msg = "Evaluation points and FE space must be defined on the same cells"
+  @check length(cell_points) == ncells msg
+  offsets = _compute_offsets(x)
+  [offsets[cell] .+ (1:length(cell_points[cell])) for cell in 1:ncells]
 end
 
-function NodalEvalMap(basis,x::NodalPoints)
-  trian = get_triangulation(basis)
-  cellp = CellData._cell_to_pindices(x.points,trian)
-  NodalEvalMap(get_array(basis),x.points,cellp)
-end
-
-function Arrays.return_cache(a::NodalEvalMap,cell::Int)
-  cachep = array_cache(a.cellpids)
-  cacheφ = array_cache(a.basis)
-  p = getindex!(cachep,a.cellpids,1)
-  φ = getindex!(cacheφ,a.basis,1)
-  cacheφx = return_cache(φ,a.points[p])
-  cachep,cacheφ,cacheφx
-end
-
-function Arrays.evaluate!(cache,a::NodalEvalMap,cell::Int)
-  cachep,cacheφ,cacheφx = cache
-  p = getindex!(cachep,a.cellpids,cell)
-  φ = getindex!(cacheφ,a.basis,cell)
-  evaluate!(cacheφx,φ,a.points[p])
-end
-
-function build_cellvals(space::FESpace,x::NodalPoints)
+# each point is located in (exactly) one cell of the triangulation of the space,
+# by the same search Gridap uses to evaluate FE functions at arbitrary points
+function _cell_to_point_ids(space::FESpace,x::NodalPoints)
   trian = get_triangulation(space)
-  basis = get_fe_basis(space)
-  evalmap = NodalEvalMap(basis,x)
-  lazy_map(evalmap,1:num_cells(trian))
+  cell_to_pids = CellData._cell_to_pindices(x.points,trian)
+  [Int.(get(cell_to_pids,cell,Int32[])) for cell in 1:num_cells(trian)]
 end
 
-function build_cellvals(space::FESpace,x::CellPoints)
-  basis = get_fe_basis(space)
-  points = get_cell_coordinates(x)
-  lazy_map(evaluate,get_array(basis),points)
-end
+"""
+    build_evaluation(space::FESpace,x::EvaluationPoints) -> SparseMatrixCSC
 
-function build_evaluation(space::FESpace,points::EvaluationPoints)
-  celldofs = get_fe_dof_basis(space)
-  projids = EvaluationPointsIds(points,celldofs)
-
-  xref = get_cell_dof_points(celldofs)
-  xphys = change_domain(xref,PhysicalDomain())
-
-  cellrows = lazy_map(evaluate,projids,get_data(xphys))
-  cellcols = get_cell_dof_ids(space)
-  cellvals = build_cellvals(space,points)
-
-  cachei = array_cache(cellrows)
-  cachej = array_cache(cellcols)
-  cachev = array_cache(cellvals)
-
-  m = num_ids(projids)
-  nc = num_comps(projids)
-  n = num_dofs(space)
+Matrix of size `(num_points(x)·ncomp) × num_dofs(space)` mapping the (free and
+Dirichlet) DoF values of a function of `space` to its values at the evaluation points
+`x`: entry `((p-1)*ncomp+c, j)` is the `c`-th component of the `j`-th shape function at
+point `p`. Every point is assigned to one cell (its own cell for `CellPoints`, the
+cell found by a point search for `NodalPoints`), so no entry is assembled twice.
+"""
+function build_evaluation(space::FESpace,x::EvaluationPoints)
+  T = _dof_type(get_fe_dof_basis(space))
+  nc = num_indep_components(T)
   nf = num_free_dofs(space)
+  m = num_points(x)*nc
+  n = num_dofs(space)
+
+  cell_pids = _cell_to_point_ids(space,x)
+  cell_φ = get_array(get_fe_basis(space))   # shape functions, physical domain
+  cell_dofs = get_cell_dof_ids(space)
+  points = get_points(x)                   # global (physical) points, in id order
+
+  cacheφ = array_cache(cell_φ)
+  cached = array_cache(cell_dofs)
 
   I = Int[]
   J = Int[]
   V = TData[]
-  for cell in eachindex(cellvals)
-    rows = getindex!(cachei,cellrows,cell)
-    cols = getindex!(cachej,cellcols,cell)
-    vals = getindex!(cachev,cellvals,cell)
-    for lnode in eachindex(vals)
-      for comp in 1:nc
-        v = component(vals[lnode],comp)
-        iszero(v) && continue
-        ldof = comp + (lnode-1)*nc
-        push!(I,rows[ldof])
-        push!(J,to_mf_dof(cols[ldof],nf))
-        push!(V,v)
-      end
+  for cell in eachindex(cell_pids)
+    pids = cell_pids[cell]
+    isempty(pids) && continue
+    φ = getindex!(cacheφ,cell_φ,cell)
+    dofs = getindex!(cached,cell_dofs,cell)
+    φx = evaluate(φ,points[pids])          # (points in cell) × (cell DoFs)
+    for (a,pid) in enumerate(pids), (j,dof) in enumerate(dofs), c in 1:nc
+      v = _component(φx[a,j],c)
+      iszero(v) && continue
+      push!(I,(pid-1)*nc+c)
+      push!(J,to_mf_dof(dof,nf))
+      push!(V,v)
     end
   end
   sparse(I,J,V,m,n)
@@ -301,9 +283,9 @@ apply_interpolation(a::LinearProjection,x) = a.projection * x + a.dirichlet
 
 function Base.:∘(a::LinearProjection,b::LinearProjection)
   Pb2b = b.projection # ndofs_b x npoints_b
-  Pa2b = build_evaluation(b.space,a.points) # ndofs_a x npoints_b 
+  Pa2b = build_evaluation(b.space,a.points) # npoints_a x ndofs_b
   Pa2a = a.projection # ndofs_a x npoints_a
-  change_basis = Pa2a * Pa2b # ndofs_a x npoints_b
+  change_basis = Pa2a * Pa2b # ndofs_a x ndofs_b
 
   P = change_basis * Pb2b
   d = change_basis * b.dirichlet + a.dirichlet
@@ -381,6 +363,10 @@ function _get_diri_values!(
     end
   end
 end
+
+# c-th (independent) component of a value
+_component(v::Number,c::Int) = (@check c == 1; v)
+_component(v::MultiValue,c::Int) = v.data[c]
 
 function to_mf_dof(dof::Int,nfree::Int)
   if dof > 0
