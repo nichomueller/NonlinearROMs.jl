@@ -63,6 +63,7 @@ using GridapROMs.RBTransient
 using GridapROMs.Utils
 
 import DataStructures: OrderedDict
+import Gridap.FESpaces: interpolate
 import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid
 import Gridap.ReferenceFEs: PointValue

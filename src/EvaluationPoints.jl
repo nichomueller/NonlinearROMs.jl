@@ -135,8 +135,7 @@ interpolation, moments) is the job of the projection onto `V`.
 """
 function EvaluationPoints(V::SingleFieldFESpace)
   celldofs = get_fe_dof_basis(V)
-  dof_basis = testitem(get_data(celldofs))
-  if _is_nodal_dof(dof_basis) && _is_conforming(V)
+  if _is_nodal_dof(celldofs) && _is_conforming(V)
     NodalPoints(get_coords(V))
   else
     CellPoints(get_cell_dof_points(celldofs))
@@ -199,13 +198,16 @@ end
 
 # utils
 
-_is_nodal_dof(basis::AbstractArray{T}) where T = T <: PointValue
+_is_nodal_dof(a::CellDof) = _is_nodal_dof(testitem(get_data(a)))
+_is_nodal_dof(b::AbstractArray{T}) where T = T <: PointValue
 
+_dof_type(a::CellDof) = _dof_type(testitem(get_data(a)))
 _dof_type(b::LagrangianDofBasis{P,V}) where {P,V} = V
 _dof_type(b::ReferenceFEs.MomentBasedDofBasis{P,V}) where {P,V} = V
 _dof_type(b::ReferenceFEs.LinearCombinationDofVector) = _dof_type(b.predofs)
 _dof_type(b::ReferenceFEs.MappedDofBasis) = _dof_type(b.dofs)
 
+_dof_nodes(a::CellDof) = _dof_nodes(testitem(get_data(a)))
 _dof_nodes(b::AbstractVector{<:Dof}) = get_nodes(b)
 _dof_nodes(b::ReferenceFEs.LinearCombinationDofVector) = _dof_nodes(b.predofs)
 _dof_nodes(b::ReferenceFEs.MappedDofBasis) = _dof_nodes(b.dofs)
@@ -222,4 +224,17 @@ function _is_conforming(V::FESpace)
     end
   end
   return false
+end
+
+function _compute_offsets(x::CellPoints)
+  cellpoints = get_data(x.cellpoint)
+  offsets = zeros(Int,length(cellpoints))
+  offset = 0
+  cache = array_cache(cellpoints)
+  for cell in eachindex(cellpoints)
+    cp = getindex!(cache,cellpoints,cell)
+    offsets[cell] = offset
+    offset += length(cp)
+  end
+  offsets
 end

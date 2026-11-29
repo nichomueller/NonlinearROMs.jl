@@ -53,35 +53,37 @@ function Arrays.evaluate!(cache,::IndicatorBasis{T},x::AbstractVector{<:Point}) 
 end
 
 # fetches the column ids 
-struct EvaluationPointsIds{T,A<:AbstractVector{<:Point},M} <: Map
+struct EvaluationPointsIds{T,A<:AbstractVector{<:Point},B<:Integer,C<:Real} <: Map
   points::A
-  tol::M
+  offset::B
+  tol::C
 
-  function EvaluationPointsIds{T}(points::A;tol::M=1e-10) where {T,A,M}
-    new{T,A,M}(points,tol)
+  function EvaluationPointsIds{T}(points::A;offset::B=0,tol::C=1e-10) where {T,A,B,C}
+    new{T,A,B,C}(points,offset,tol)
   end
 end
 
 function EvaluationPointsIds(x::NodalPoints,celldofs::CellDof;kwargs...)
-  dofs = get_data(celldofs)
-  dof = testitem(dofs)
-  T = _dof_type(dof)
-  ncells = length(dofs)
+  T = _dof_type(celldofs)
+  ncells = length(get_data(celldofs))
   k = EvaluationPointsIds{T}(x.points;kwargs...)
   Fill(k,ncells)
 end
 
 function EvaluationPointsIds(x::CellPoints,celldofs::CellDof;kwargs...)
-  dofs = get_data(celldofs)
-  dof = testitem(dofs)
-  T = _dof_type(dof)
-  lazy_map(x -> EvaluationPointsIds{T}(x;kwargs...),get_cell_coordinates(x))
+  offsets = _compute_offsets(x)
+  T = _dof_type(celldofs)
+  f(x,offset) = EvaluationPointsIds{T}(x;offset,kwargs...)
+  lazy_map(f,get_cell_coordinates(x),offsets)
 end
 
 function num_ids(k::EvaluationPointsIds{T}) where T
   nc = num_indep_components(T)
   length(k.points)*nc
 end
+
+num_ids(k::Fill{<:EvaluationPointsIds}) = num_ids(first(k))
+num_ids(k::AbstractArray{<:EvaluationPointsIds}) = sum(lazy_map(num_ids,k))
 
 function Arrays.return_cache(k::EvaluationPointsIds{T},x::AbstractVector{<:Point}) where T
   nc = num_indep_components(T)
@@ -97,7 +99,7 @@ function Arrays.evaluate!(cache,k::EvaluationPointsIds{T},x::AbstractVector{<:Po
     for (l,xl) in enumerate(k.points)
       if norm(xi-xl) ≤ k.tol
         for c in 1:nc
-          r[(i-1)*nc+c] = c + (l-1)*nc
+          r[c+(i-1)*nc] = c + (k.offset+l-1)*nc
         end
         break
       end
@@ -144,7 +146,67 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
+abstract type NeuralProjection <: Function end
+
+interpolate(a::NeuralProjection,data) = @notimplemented
+interpolate(a::NeuralProjection,data::AbstractInputData) = @abstractmethod
+
+Projection(args...) = @abstractmethod
+L2Projection(args...;kwargs...) = @abstractmethod
+
+struct NoProjection <: NeuralProjection end
+
+Projection() = NoProjection()
+
+interpolate(::NoProjection,data::AbstractInputData) = data
+
+struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C<:AbstractMatrix} <: NeuralProjection
+  space::A
+  points::B
+  projection::C
+end
+
+function Projection(space::FESpace,points::EvaluationPoints)
+  P = build_projection(space,points)
+  LinearProjection(space,points,P)
+end
+
+function L2Projection(space::FESpace,points::EvaluationPoints;lumped=true)
+  if lumped
+    M = get_lumped_mass(space)
+  else
+    M = assemble_operator(L2(),space)
+  end
+  P = build_projection(space,points)
+  LinearProjection(space,points,M \ P)
+end
+
 # utils
+
+for T in (:LinearCombinationDofVector,:MappedDofBasis)
+  @eval begin
+    function Arrays.return_cache(dofs::ReferenceFEs.$T,basis::IndicatorBasis)
+      b = testitem(basis)
+      c1 = return_cache(dofs,b)
+      v = evaluate!(c1,dofs,b)
+      c2 = CachedArray(similar(v,(length(v),length(basis))))
+      return c1,c2
+    end
+
+    function Arrays.evaluate!(cache,dofs::ReferenceFEs.$T,basis::IndicatorBasis)
+      c1,c2 = cache
+      setsize!(c2,(length(dofs),length(basis)))
+      r = c2.array
+      for j in eachindex(basis)
+        v = evaluate!(c1,dofs,basis[j])
+        for i in eachindex(v)
+          r[i,j] = v[i]
+        end
+      end
+      r
+    end
+  end
+end
 
 function _one(::Type{T},c::Int) where T<:Number
   @check c == 1
@@ -155,4 +217,10 @@ function _one(::Type{T},c::Int) where T<:MultiValue
   S = eltype(T)
   nc = num_indep_components(T)
   T(ntuple(k -> k == c ? one(S) : zero(S),Val(nc)))
+end
+
+function get_lumped_mass(V::SingleFieldFESpace)
+  dΩ = RBSteady._meas(V,V)
+  d = assemble_vector(∫(v)dΩ,V)
+  spdiagm(d)
 end
