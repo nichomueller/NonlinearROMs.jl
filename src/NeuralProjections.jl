@@ -85,6 +85,9 @@ end
 num_ids(k::Fill{<:EvaluationPointsIds}) = num_ids(first(k))
 num_ids(k::AbstractArray{<:EvaluationPointsIds}) = sum(lazy_map(num_ids,k))
 
+num_comps(k::EvaluationPointsIds{T}) where T = num_indep_components(T)
+num_comps(k::AbstractArray{<:EvaluationPointsIds}) = num_comps(first(k))
+
 function Arrays.return_cache(k::EvaluationPointsIds{T},x::AbstractVector{<:Point}) where T
   nc = num_indep_components(T)
   CachedArray(zeros(Int32,length(x)*nc))
@@ -145,6 +148,88 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   end
 
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
+end
+
+struct NodalEvalMap{A,B,C} <: Map
+  basis::A 
+  points::B
+  cellpids::C
+end
+
+function NodalEvalMap(basis,x::NodalPoints)
+  trian = get_triangulation(basis)
+  cellp = CellData._cell_to_pindices(x.points,trian)
+  NodalEvalMap(get_array(basis),x.points,cellp)
+end
+
+function Arrays.return_cache(a::NodalEvalMap,cell::Int)
+  cachep = array_cache(a.cellpids)
+  cacheφ = array_cache(a.basis)
+  p = getindex!(cachep,a.cellpids,1)
+  φ = getindex!(cacheφ,a.basis,1)
+  cacheφx = return_cache(φ,a.points[p])
+  cachep,cacheφ,cacheφx
+end
+
+function Arrays.evaluate!(cache,a::NodalEvalMap,cell::Int)
+  cachep,cacheφ,cacheφx = cache
+  p = getindex!(cachep,a.cellpids,cell)
+  φ = getindex!(cacheφ,a.basis,cell)
+  evaluate!(cacheφx,φ,a.points[p])
+end
+
+function build_cellvals(space::FESpace,x::NodalPoints)
+  trian = get_triangulation(space)
+  basis = get_fe_basis(space)
+  evalmap = NodalEvalMap(basis,x)
+  lazy_map(evalmap,1:num_cells(trian))
+end
+
+function build_cellvals(space::FESpace,x::CellPoints)
+  basis = get_fe_basis(space)
+  points = get_cell_coordinates(x)
+  lazy_map(evaluate,get_array(basis),points)
+end
+
+function build_evaluation(space::FESpace,points::EvaluationPoints)
+  celldofs = get_fe_dof_basis(space)
+  projids = EvaluationPointsIds(points,celldofs)
+
+  xref = get_cell_dof_points(celldofs)
+  xphys = change_domain(xref,PhysicalDomain())
+
+  cellrows = lazy_map(evaluate,projids,get_data(xphys))
+  cellcols = get_cell_dof_ids(space)
+  cellvals = build_cellvals(space,points)
+
+  cachei = array_cache(cellrows)
+  cachej = array_cache(cellcols)
+  cachev = array_cache(cellvals)
+
+  m = num_ids(projids)
+  nc = num_comps(projids)
+  n = num_dofs(space)
+  nf = num_free_dofs(space)
+
+  I = Int[]
+  J = Int[]
+  V = TData[]
+  for cell in eachindex(cellvals)
+    rows = getindex!(cachei,cellrows,cell)
+    cols = getindex!(cachej,cellcols,cell)
+    vals = getindex!(cachev,cellvals,cell)
+    for lnode in eachindex(vals)
+      for comp in 1:nc
+        v = component(vals[lnode],comp)
+        iszero(v) && continue
+        ldof = comp + (lnode-1)*nc
+        push!(I,rows[ldof])
+        push!(J,to_mf_dof(cols[ldof],nf))
+        push!(V,v)
+      end
+    end
+  end
+  sparse(I,J,V,m,n)
 end
 
 function num_dofs(space::FESpace)
@@ -215,14 +300,10 @@ end
 apply_interpolation(a::LinearProjection,x) = a.projection * x + a.dirichlet
 
 function Base.:∘(a::LinearProjection,b::LinearProjection)
-  # A = ndofs_b x npoints_b 
-  # B = ndofs_b x npoints_a
-  # C = ndofs_a x npoints_a
-  # ndofs_a x npoints_b = C * B' * A
-  Pb2b = b.projection
-  Pb2a = build_projection(b.space,a.points)
-  Pa2a = a.projection
-  change_basis = Pa2a * Pb2a'
+  Pb2b = b.projection # ndofs_b x npoints_b
+  Pa2b = build_evaluation(b.space,a.points) # ndofs_a x npoints_b 
+  Pa2a = a.projection # ndofs_a x npoints_a
+  change_basis = Pa2a * Pa2b # ndofs_a x npoints_b
 
   P = change_basis * Pb2b
   d = change_basis * b.dirichlet + a.dirichlet
