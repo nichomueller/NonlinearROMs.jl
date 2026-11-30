@@ -151,50 +151,20 @@ end
 
 # evaluation matrix: space DoFs → values at evaluation points
 
-struct PointEvalMap{A,B,C} <: Map
-  basis::A 
-  points::B
-  cellpids::C
-end
-
-function PointEvalMap(space::FESpace,x::EvaluationPoints)
+function build_evaluation(space::FESpace,points::EvaluationPoints)
   trian = get_triangulation(space)
   basis = get_fe_basis(space)
-  cellp = _cell_to_point_ids(trian,x)
-  PointEvalMap(get_array(basis),x.points,cellp)
-end
-
-function Arrays.return_cache(a::PointEvalMap,cell::Int)
-  cachep = array_cache(a.cellpids)
-  cacheφ = array_cache(a.basis)
-  p = getindex!(cachep,a.cellpids,1)
-  φ = getindex!(cacheφ,a.basis,1)
-  cacheφx = return_cache(φ,a.points[p])
-  cachep,cacheφ,cacheφx
-end
-
-function Arrays.evaluate!(cache,a::PointEvalMap,cell::Int)
-  cachep,cacheφ,cacheφx = cache
-  p = getindex!(cachep,a.cellpids,cell)
-  φ = getindex!(cacheφ,a.basis,cell)
-  evaluate!(cacheφx,φ,a.points[p])
-end
-
-function build_cellvals(space::FESpace,x::EvaluationPoints)
-  trian = get_triangulation(space)
-  evalmap = PointEvalMap(space,x)
-  lazy_map(evalmap,1:num_cells(trian))
-end
-
-function build_evaluation(space::FESpace,points::EvaluationPoints)
   celldofs = get_fe_dof_basis(space)
+  cellpids = _cell_to_point_ids(trian,points)
+  x = lazy_map(Broadcasting(Reindex(get_points(points))),cellpids)
   cellcols = get_cell_dof_ids(space)
-  cellvals = build_cellvals(space,points)
-  cellrows = testitem(cellvals.maps).cellpids
+  cellvals = basis(CellPoint(x,trian,PhysicalDomain()))
+  cellcomp = lazy_map(get_dof_to_comp,get_data(celldofs))
 
-  cachei = array_cache(cellrows)
+  cachep = array_cache(cellpids)
   cachej = array_cache(cellcols)
   cachev = array_cache(cellvals)
+  cachec = array_cache(cellcomp)
 
   T = _dof_type(celldofs)
   nc = num_indep_components(T)
@@ -206,15 +176,16 @@ function build_evaluation(space::FESpace,points::EvaluationPoints)
   J = Int[]
   V = TData[]
   for cell in eachindex(cellvals)
-    rows = getindex!(cachei,cellrows,cell)
+    pids = getindex!(cachep,cellpids,cell)
     cols = getindex!(cachej,cellcols,cell)
     vals = getindex!(cachev,cellvals,cell)
+    comp = getindex!(cachec,cellcomp,cell)
     for ij in CartesianIndices(size(vals))
       i,j = Tuple(ij)
-      c = fast_index(j,nc)
+      c = comp[j] 
       v = _component(vals[i,j],c)
       iszero(v) && continue
-      push!(I,c + (rows[i]-1)*nc)
+      push!(I,c + (pids[i]-1)*nc)
       push!(J,_to_mf_dof(cols[j],nf))
       push!(V,v)
     end
@@ -388,7 +359,7 @@ function _cell_to_point_ids(trian::Triangulation,x::CellPoints{D}) where D
   sglue = get_glue(trian,Val(D))
   pglue = get_glue(trian_points,Val(D))
   pcoords = get_cell_coordinates(x)
-  mcoords = extend(pcoords,pglue.mface_to_sface)
+  mcoords = extend(pcoords,pglue.mface_to_tface)
   scoords = lazy_map(Reindex(mcoords),sglue.tface_to_mface)
   return _table_of_offsets(scoords)
 end
@@ -398,16 +369,18 @@ function _cell_to_point_ids(trian::Triangulation,x::NodalPoints)
   Ti = eltype(keys(cell_to_pids))
   Tv = eltype(eltype(values(cell_to_pids)))
   ptrs = zeros(Ti,1+num_cells(trian))
-  data = zeros(Tv,sum(length,values(cell_to_pids)))
-  count = 0
-  for (p,v) in zip(keys(cell_to_pids),values(cell_to_pids))
+  for (p,v) in cell_to_pids
     ptrs[p+1] = length(v)
-    for k in (count+1):(count+length(v))
-      data[k] = v[k-count]
-    end
-    count += length(v)
   end
   length_to_ptrs!(ptrs)
+  data = zeros(Tv,ptrs[end]-1)
+  for (p,v) in cell_to_pids
+    pini = ptrs[p]
+    pend = ptrs[p+1]-1
+    for (k,pk) in enumerate(pini:pend)
+      data[pk] = v[k]
+    end
+  end
   Table(data,ptrs)
 end
 

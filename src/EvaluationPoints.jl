@@ -76,6 +76,7 @@ EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 # evaluating a CellField at arbitrary points requires a cell search
 interp(a::CellField,x::NodalPoints) = a(x.points)
 interp(a::Function,x::NodalPoints) = map(a,x.points)
+interp(b::FeatureBundle,x::NodalPoints) = map(a ->interp(a,x),b.bundle)
 
 get_points(x::NodalPoints) = x.points
 
@@ -116,11 +117,11 @@ function get_cell_coordinates(x::CellPoints)
   get_data(change_domain(x.cellpoint,PhysicalDomain()))
 end
 
-# CellField evaluation at a CellPoint handles the domains (reference/physical)
+# flattened cell by cell
 interp(a::CellField,x::CellPoints) = collect1d(a(x.cellpoint))
 interp(a::Function,x::CellPoints) = collect1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
+interp(b::FeatureBundle,x::CellPoints) = map(a ->interp(a,x),b.bundle)
 
-# flattened cell by cell (the order of the point ids, see _compute_offsets)
 get_points(x::CellPoints) = collect1d(get_cell_coordinates(x))
 
 """
@@ -159,8 +160,20 @@ end
 
 # convert to dataset
 
+function dataset(x::EvaluationPoints{D}) where D
+  points = get_points(x)
+  N = length(points)
+  data = zeros(TData,D,N,1)
+  @inbounds for (i,p) in enumerate(points)
+    for d in 1:D 
+      data[d,i,1] = p.data[d]
+    end
+  end
+  return data
+end
+
 function dataset(a::AbstractArray{T}) where T
-  @notimplementedif !isbits(T)
+  @notimplementedif !isbitstype(T)
   return reshape(a,1,length(a),1)
 end
 
@@ -175,6 +188,7 @@ function dataset(a::AbstractArray{<:Point{D}}) where D
 end
 
 function dataset(a::AbstractArray{<:ParamBlock{T}}) where T
+  @notimplementedif !isbitstype(T)
   K = param_length(first(a))
   data = zeros(TData,1,length(a),K)
   @inbounds for i in eachindex(a)
@@ -193,6 +207,94 @@ function dataset(a::AbstractArray{<:ParamBlock{<:Point{D}}}) where D
       aik = param_getindex(a[i],k)
       for d in 1:D
         data[d,i,k] = aik.data[d]
+      end
+    end
+  end
+  return data
+end
+
+# for feature bundles
+
+function dataset(a::AbstractArray{<:AbstractArray})
+  @notimplementedif !isbitstype(T)
+  D = length(a)
+  N = length(testitem(a))
+  data = zeros(TData,D,N,1)
+  @inbounds for d in 1:D
+    ad = a[d]
+    for i in 1:N
+      data[d,i,1] = ad[i]
+    end
+  end
+  return data
+end
+
+# it may be that the evaluated features have eltype Point with different dimension
+function dataset(a::AbstractArray{<:AbstractArray{<:Point}})
+  N = length(testitem(a))
+  offsets = zeros(Int16,1+length(a))
+  @inbounds for j in eachindex(a)
+    @check length(a[j]) == N "All bundle elements must share the same number of points"
+    offsets[j+1] = num_indep_components(eltype(a[j]))
+  end
+  length_to_ptrs!(offsets)
+  D = offsets[end]-1
+  data = zeros(TData,D,N,1)
+  @inbounds for (j,aj) in enumerate(a)
+    pini = offsets[j]
+    pend = offsets[j+1]-1
+    for i in eachindex(aj)
+      aji = aj[i]
+      for (lp,p) in enumerate(pini:pend)
+        data[p,i,1] = aji.data[lp]
+      end
+    end
+  end
+  return data
+end
+
+# it may be that the evaluated features have eltype Point with different dimension
+function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock}}) where T
+  @notimplementedif !isbitstype(T)
+  D = length(a)
+  N = length(testitem(a))
+  K = param_length(testitem(testitem(a)))
+  data = zeros(TData,D,N,K)
+  @inbounds for (j,aj) in enumerate(a)
+    for aji in aj
+      for k in 1:K
+        data[j,i,k] = param_getindex(aji,k)
+      end
+    end
+  end
+  return data
+end
+
+function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock{<:Point}}})
+  N = length(testitem(testitem(a)))
+  offsets = zeros(Int16,1+length(a))
+  @inbounds for i in eachindex(a)
+    @check length(a[i]) == N "All bundle elements must share the same number of points"
+    offsets[i+1] = num_indep_components(eltype(testitem(a[i])))
+  end
+  length_to_ptrs!(offsets)
+  D = offsets[end]-1
+  N = length(testitem(a))
+  K = param_length(testitem(testitem(a)))
+  data = zeros(TData,D,N,K)
+  @inbounds for (i,ai) in enumerate(a)
+    pini = offsets[i]
+    pend = offsets[i+1]-1
+    for j in eachindex(ai)
+      # aij = ai[j]
+      # for (lp,p) in enumerate(pini:pend)
+      #   data[p,j,1] = aij.data[lp]
+      # end
+      for k in 1:K
+        abik = param_getindex(abi,k)
+        for d in 1:D
+          data[o+d,i,k] = abik.data[d]
+        end
       end
     end
   end
