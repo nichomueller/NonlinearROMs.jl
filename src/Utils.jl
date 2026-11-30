@@ -110,14 +110,14 @@ end
 
 const TData = Float32
 const TCData = ComplexF32
-const AbstractInputData{T} = AbstractArray{T,3}
+const AbstractData{T} = AbstractArray{T,3}
 
-dimension(data::AbstractInputData) = size(data,1)
-num_coords(data::AbstractInputData) = size(data,2)
-num_samples(data::AbstractInputData) = size(data,3)
+dimension(data::AbstractData) = size(data,1)
+num_coords(data::AbstractData) = size(data,2)
+num_samples(data::AbstractData) = size(data,3)
 
 """
-    struct TwoStageBuckets{A<:AbstractInputData}
+    struct TwoStageBuckets{A<:AbstractData}
       first_stage::A
       second_stage::A
       num_clusters::Int
@@ -130,11 +130,11 @@ cluster and parameter, the data at the first/second half of the cluster's times
 ordered cluster by cluster, so `num_clusters` blocks of `K÷num_clusters`
 parameters each. Both stages share a single normalisation score.
 """
-struct TwoStageBuckets{A<:AbstractInputData}
+struct TwoStageBuckets{A<:AbstractData}
   first_stage::A
   second_stage::A
   num_clusters::Int
-  function TwoStageBuckets(first_stage::A,second_stage::A,num_clusters=1) where A<:AbstractInputData
+  function TwoStageBuckets(first_stage::A,second_stage::A,num_clusters=1) where A<:AbstractData
     msg = "First and second stage data must have the same dimensions"
     @check size(first_stage) == size(second_stage) msg
     new{A}(first_stage,second_stage,num_clusters)
@@ -217,7 +217,7 @@ const NoMScore = MScore{Nothing}
 
 MScore(::Nothing;kwargs...) = MScore(nothing)
 
-function MScore(data::AbstractInputData;normalise=true)
+function MScore(data::AbstractData;normalise=true)
   if normalise
     stats = MScore(data;normalise=false)
     normalise!(data,stats)
@@ -234,16 +234,16 @@ function MScore(data::AbstractInputData;normalise=true)
   return MScore(s)
 end
 
-normalise!(data::AbstractInputData,score::MScore{<:Number}) = (data ./= score.scale)
-denormalise!(data::AbstractInputData,score::MScore{<:Number}) = (data .*= score.scale)
+normalise!(data::AbstractData,score::MScore{<:Number}) = (data ./= score.scale)
+denormalise!(data::AbstractData,score::MScore{<:Number}) = (data .*= score.scale)
 
-function normalise!(data::AbstractInputData,score::MScore)
+function normalise!(data::AbstractData,score::MScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= vd ./ score.scale[d]
   end
 end
 
-function denormalise!(data::AbstractInputData,score::MScore)
+function denormalise!(data::AbstractData,score::MScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= vd .* score.scale[d]
   end
@@ -282,7 +282,7 @@ const NoRScore = RScore{Nothing}
 
 RScore(::Nothing;kwargs...) = RScore(nothing,nothing)
 
-function RScore(data::AbstractInputData;normalise=true)
+function RScore(data::AbstractData;normalise=true)
   if normalise
     stats = RScore(data;normalise=false)
     normalise!(data,stats)
@@ -302,13 +302,13 @@ function RScore(data::AbstractInputData;normalise=true)
   return RScore(l,u)
 end
 
-function normalise!(data::AbstractInputData,score::RScore)
+function normalise!(data::AbstractData,score::RScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= (vd .- score.lower[d]) ./ (score.upper[d] - score.lower[d])
   end
 end
 
-function denormalise!(data::AbstractInputData,score::RScore)
+function denormalise!(data::AbstractData,score::RScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= (vd .* (score.upper[d] - score.lower[d])) .+ score.lower[d]
   end
@@ -340,7 +340,7 @@ const NoZScore = ZScore{Nothing}
 
 ZScore(::Nothing;kwargs...) = ZScore(nothing,nothing)
 
-function ZScore(data::AbstractInputData;normalise=true)
+function ZScore(data::AbstractData;normalise=true)
   if normalise
     stats = ZScore(data;normalise=false)
     normalise!(data,stats)
@@ -376,13 +376,13 @@ function ZScore(data::AbstractInputData;normalise=true)
   return ZScore(μ,σ)
 end
 
-function normalise!(data::AbstractInputData,stats::ZScore)
+function normalise!(data::AbstractData,stats::ZScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= (vd .- stats.μ[d]) ./ stats.σ[d]
   end
 end
 
-function denormalise!(data::AbstractInputData,stats::ZScore)
+function denormalise!(data::AbstractData,stats::ZScore)
   @inbounds @views for (d,vd) in enumerate(eachslice(data,dims=1))
     data[d,:,:] .= (vd .* stats.σ[d]) .+ stats.μ[d]
   end
@@ -391,7 +391,7 @@ end
 for S in (NoRScore,NoZScore,NoMScore),f in (:normalise!,:denormalise!)
   @eval begin
     $f(data,score::$S) = data
-    $f(data::AbstractInputData,score::$S) = data
+    $f(data::AbstractData,score::$S) = data
     $f(data::TwoStageBuckets,score::$S) = data
   end
 end
@@ -463,7 +463,7 @@ for f in (:normalise!,:denormalise!)
       $f(inputs,stats.input_score)
     end
 
-    function $f(outputs::Union{AbstractInputData,TwoStageBuckets},stats::Normalisation)
+    function $f(outputs::Union{AbstractData,TwoStageBuckets},stats::Normalisation)
       $f(outputs,stats.output_score)
     end
   end

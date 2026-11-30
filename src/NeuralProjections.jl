@@ -85,9 +85,6 @@ end
 num_ids(k::Fill{<:EvaluationPointsIds}) = num_ids(first(k))
 num_ids(k::AbstractArray{<:EvaluationPointsIds}) = sum(lazy_map(num_ids,k))
 
-num_comps(k::EvaluationPointsIds{T}) where T = num_indep_components(T)
-num_comps(k::AbstractArray{<:EvaluationPointsIds}) = num_comps(first(k))
-
 function Arrays.return_cache(k::EvaluationPointsIds{T},x::AbstractVector{<:Point}) where T
   nc = num_indep_components(T)
   CachedArray(zeros(Int32,length(x)*nc))
@@ -185,62 +182,23 @@ end
 
 function build_cellvals(space::FESpace,x::EvaluationPoints)
   trian = get_triangulation(space)
-  basis = get_fe_basis(space)
-  evalmap = PointEvalMap(basis,x)
+  evalmap = PointEvalMap(space,x)
   lazy_map(evalmap,1:num_cells(trian))
 end
 
-# function build_evaluation(space::FESpace,x::EvaluationPoints)
-#   T = _dof_type(get_fe_dof_basis(space))
-#   nc = num_indep_components(T)
-#   nf = num_free_dofs(space)
-#   m = num_points(x)*nc
-#   n = num_dofs(space)
-
-#   cell_pids = _cell_to_point_ids(space,x)
-#   cell_φ = get_array(get_fe_basis(space))   # shape functions, physical domain
-#   cell_dofs = get_cell_dof_ids(space)
-#   points = get_points(x)                   # global (physical) points, in id order
-
-#   cacheφ = array_cache(cell_φ)
-#   cached = array_cache(cell_dofs)
-
-#   I = Int[]
-#   J = Int[]
-#   V = TData[]
-#   for cell in eachindex(cell_pids)
-#     pids = cell_pids[cell]
-#     isempty(pids) && continue
-#     φ = getindex!(cacheφ,cell_φ,cell)
-#     dofs = getindex!(cached,cell_dofs,cell)
-#     φx = evaluate(φ,points[pids])          # (points in cell) × (cell DoFs)
-#     for (a,pid) in enumerate(pids), (j,dof) in enumerate(dofs), c in 1:nc
-#       v = _component(φx[a,j],c)
-#       iszero(v) && continue
-#       push!(I,(pid-1)*nc+c)
-#       push!(J,_to_mf_dof(dof,nf))
-#       push!(V,v)
-#     end
-#   end
-#   sparse(I,J,V,m,n)
-# end
 function build_evaluation(space::FESpace,points::EvaluationPoints)
   celldofs = get_fe_dof_basis(space)
-  projids = EvaluationPointsIds(points,celldofs)
-
-  xref = get_cell_dof_points(celldofs)
-  xphys = change_domain(xref,PhysicalDomain())
-
-  cellrows = lazy_map(evaluate,projids,get_data(xphys))
   cellcols = get_cell_dof_ids(space)
   cellvals = build_cellvals(space,points)
+  cellrows = testitem(cellvals.maps).cellpids
 
   cachei = array_cache(cellrows)
   cachej = array_cache(cellcols)
   cachev = array_cache(cellvals)
 
-  m = num_ids(projids)
-  nc = num_comps(projids)
+  T = _dof_type(celldofs)
+  nc = num_indep_components(T)
+  m = num_points(points)*nc
   n = num_dofs(space)
   nf = num_free_dofs(space)
 
@@ -251,15 +209,14 @@ function build_evaluation(space::FESpace,points::EvaluationPoints)
     rows = getindex!(cachei,cellrows,cell)
     cols = getindex!(cachej,cellcols,cell)
     vals = getindex!(cachev,cellvals,cell)
-    for lnode in eachindex(vals)
-      for comp in 1:nc
-        v = component(vals[lnode],comp)
-        iszero(v) && continue
-        ldof = comp + (lnode-1)*nc
-        push!(I,rows[ldof])
-        push!(J,to_mf_dof(cols[ldof],nf))
-        push!(V,v)
-      end
+    for ij in CartesianIndices(size(vals))
+      i,j = Tuple(ij)
+      c = fast_index(j,nc)
+      v = _component(vals[i,j],c)
+      iszero(v) && continue
+      push!(I,c + (rows[i]-1)*nc)
+      push!(J,_to_mf_dof(cols[j],nf))
+      push!(V,v)
     end
   end
   
@@ -286,7 +243,7 @@ abstract type NeuralProjection <: Function end
 
 interpolate(a::NeuralProjection,data) = @notimplemented
 
-function interpolate(a::NeuralProjection,data::AbstractInputData)
+function interpolate(a::NeuralProjection,data::AbstractData)
   D,N,K = size(data)
   mat = reshape(data,D*N,K)
   amat = apply_interpolation(a,mat)
@@ -416,10 +373,7 @@ function _get_diri_values!(
   end
 end
 
-_component(v::Number,c::Int) = (@check c == 1; v)
-_component(v::MultiValue,c::Int) = v.data[c]
-
-function _cell_to_point_ids(trian::FESpace,x::CellPoints{D}) where D
+function _cell_to_point_ids(trian::Triangulation,x::CellPoints{D}) where D
   trian_points = get_triangulation(x.cellpoint)
   if trian === trian_points
     return _table_of_offsets(get_data(x.cellpoint))
@@ -481,7 +435,10 @@ function _table_of_offsets(cellpoints)
   Table(data,ptrs)
 end
 
-function _to_mf_dof(dof::Int,nfree::Int)
+_component(v::Number,c::Integer) = (@check c == 1; v)
+_component(v::MultiValue,c::Integer) = v.data[c]
+
+function _to_mf_dof(dof::Integer,nfree::Integer)
   if dof > 0
     return dof
   else

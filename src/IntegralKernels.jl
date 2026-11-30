@@ -448,7 +448,7 @@ end
 
 select_channels(data,::Colon) = data
 select_channels(data,::Nothing) = nothing
-select_channels(data::AbstractInputData,ids::AbstractUnitRange) = view(data,ids,:,:)
+select_channels(data::AbstractData,ids::AbstractUnitRange) = view(data,ids,:,:)
 
 function attention_integral(scores,values,meas::InducedMeasure)
   @notimplemented "Attention integration is not implemented for measure type $(typeof(meas))."
@@ -466,7 +466,7 @@ end
 # reconstructs the (dout x din) matrix flattened into k's first axis and applies
 # it to v, batched over the two trailing axes (either (E,K) or (K,E), allowing
 # singleton broadcast axes in k such as K=1)
-function _kv(k::AbstractInputData,v::AbstractInputData)
+function _kv(k::AbstractData,v::AbstractData)
   din,n2,n3 = size(v)
   kdim = size(k,1)
   if kdim == din

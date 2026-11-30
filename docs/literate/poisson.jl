@@ -147,7 +147,7 @@ uhμ = solve(fesolver,feop,μ)
 # `NonlinearROMs.jl` represents every per-point quantity -- spatial
 # coordinates, PDE coefficients, solution fields -- as a dense
 # `(D,N,K)` array (`D` channels/components, `N` evaluation points, `K`
-# samples/parameters), aliased `AbstractInputData`. This is the common tensor
+# samples/parameters), aliased `AbstractData`. This is the common tensor
 # layout every neural layer in the package consumes and produces.
 #
 # - [`get_coords`](@ref) retrieves the FE space's *free*, de-duplicated

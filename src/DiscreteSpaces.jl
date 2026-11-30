@@ -29,7 +29,7 @@ abstract type TrainingSpace <: DiscreteSpace end
 
 fetch_data(d::DataFormatter,f::TrainingSpace) = @abstractmethod
 
-struct InputSpace{A<:AbstractInputData,B} <: TrainingSpace
+struct InputSpace{A<:AbstractData,B} <: TrainingSpace
   coords::A
   features::B
 end
@@ -207,7 +207,7 @@ const AbstractOutputSpace = Union{OutputSpace,MultipleOutputSpaces}
 
 fetch_data(d::DataFormatter,f::MultipleSpaces) = fetch_data(d,f.gspace)
 
-function to_element(f::MultipleOutputSpaces,data::AbstractInputData)
+function to_element(f::MultipleOutputSpaces,data::AbstractData)
   _to_element(f,f.l_to_sample_offset,data)
 end
 
@@ -414,7 +414,7 @@ function get_free_dof_to_point(f::UnconstrainedFESpace)
   point
 end
 
-function _free_values(f::FESpace,data::AbstractInputData)
+function _free_values(f::FESpace,data::AbstractData)
   msg = "Data does not match the space's dof count"
   comps = get_free_dof_to_comp(f)
   points = get_free_dof_to_point(f)
@@ -446,7 +446,7 @@ function _lcoord_to_coords_map(lcoords,coords)
 end
 
 # one FE function on the multi-field space: channels are stacked field by field
-function _to_element(f::MultipleOutputSpaces,::Nothing,data::AbstractInputData)
+function _to_element(f::MultipleOutputSpaces,::Nothing,data::AbstractData)
   msg = "Data does not match the space's dof count"
   T = eltype2(get_vector_type(f.gspace.space))
   u = zeros(T,num_free_dofs(f.gspace.space),size(data,3))
@@ -471,7 +471,7 @@ function _to_element(f::MultipleOutputSpaces,::Nothing,data::AbstractInputData)
 end
 
 # one FE function per PDE, each evaluated on its own samples
-function _to_element(f::MultipleOutputSpaces,l_to_sample_offset,data::AbstractInputData)
+function _to_element(f::MultipleOutputSpaces,l_to_sample_offset,data::AbstractData)
   @check size(data,3) == last(l_to_sample_offset)-1 "Data does not match the number of samples of the output space"
   ntuple(length(f)) do l
     samples = _get_range(l_to_sample_offset,l)

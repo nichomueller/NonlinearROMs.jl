@@ -283,7 +283,7 @@ end
 # rollout 
 
 """
-    rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractInputData) -> TwoStageBuckets
+    rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData) -> TwoStageBuckets
 
 Autoregressive evaluation of a network trained by a [`RolloutNeuralSolver`](@ref):
 starting from the initial state block `state` (one sample per parameter), every
@@ -291,7 +291,7 @@ cluster `c` is advanced as `ŷ₁ᶜ = N([x;F₁ᶜ;ŷ₂ᶜ⁻¹])`, `ŷ₂ᶜ 
 `ŷ₂⁰ = state`. `data` and `state` must be normalised; the predictions are fed
 back, and returned, normalised.
 """
-function rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractInputData)
+function rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData)
   msg = "Initial state and input have incompatible numbers of samples"
   nc = num_clusters(data)
   @check num_samples(data) == nc*num_samples(state) msg
@@ -306,7 +306,7 @@ function rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractInputDa
   TwoStageBuckets(cat(first_outputs...;dims=3),cat(second_outputs...;dims=3),nc)
 end
 
-function rollout_step(op::NeuralOperator,data::AbstractInputData,state::AbstractInputData)
+function rollout_step(op::NeuralOperator,data::AbstractData,state::AbstractData)
   output, = op.chain(_merge_data(data,state),op.parameters,op.states)
   return output
 end

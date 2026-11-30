@@ -4,7 +4,7 @@ end
 
 Sampler() = Sampler(:)
 
-sample(s::Sampler,data::AbstractInputData) = view(data,:,s.strategy,:)
+sample(s::Sampler,data::AbstractData) = view(data,:,s.strategy,:)
 
 function sample(s::Sampler,a::TwoStageBuckets)
   TwoStageBuckets(
@@ -106,7 +106,7 @@ function fetch_data(d::DataFormatter{true,true},(coords,features)::NamedTuple)
 end
 
 # output 
-function fetch_data(d::DataFormatter,values::AbstractInputData)
+function fetch_data(d::DataFormatter,values::AbstractData)
   sample(d.sampler,values)
 end
 
@@ -151,7 +151,7 @@ function cat_channels(ldata,args...)
 end
 
 function cat_channels(
-  ldata::Tuple{Vararg{AbstractInputData{T}}},
+  ldata::Tuple{Vararg{AbstractData{T}}},
   offsets::AbstractVector{<:Integer},
   lcoord_map::Table=_trivial_table(ldata),
   N::Int=maximum(lcoord_map.data)
@@ -175,7 +175,7 @@ function cat_channels(
 end
 
 function get_channel(
-  gdata::AbstractInputData{T},
+  gdata::AbstractData{T},
   range::AbstractVector{<:Integer},
   gcoord_map::AbstractVector{<:Integer}
   ) where T
@@ -198,7 +198,7 @@ function cat_samples(ldata,args...)
 end
 
 function cat_samples(
-  ldata::Tuple{Vararg{AbstractInputData{T}}},
+  ldata::Tuple{Vararg{AbstractData{T}}},
   lcoord_map::Table=_trivial_table(ldata),
   N::Int=maximum(lcoord_map.data)
   ) where T
@@ -224,7 +224,7 @@ function cat_samples(
 end
 
 function get_sample(
-  gdata::AbstractInputData{T},
+  gdata::AbstractData{T},
   range::AbstractVector{<:Integer},
   gcoord_map::AbstractVector{<:Integer}
   ) where T
@@ -262,7 +262,7 @@ function points_to_coords(x::AbstractVector{<:Point},K::Int=1)
   return coords
 end
 
-function coords_to_points(coords::AbstractInputData)
+function coords_to_points(coords::AbstractData)
   D = size(coords,1)
   points = Vector{Point{D,TData}}(undef,size(coords,2))
   @inbounds for i in axes(coords,2)
@@ -337,9 +337,9 @@ _merge_data(a,b) = @abstractmethod
 _merge_data(a::Nothing,b::Nothing) = nothing
 _merge_data(a::Nothing,b) = b
 _merge_data(a,b::Nothing) = a
-_merge_data(a::AbstractInputData,b::AbstractInputData) = cat(a,b;dims=1)
+_merge_data(a::AbstractData,b::AbstractData) = cat(a,b;dims=1)
 
-function _merge_data(a::AbstractInputData,b::TwoStageBuckets)
+function _merge_data(a::AbstractData,b::TwoStageBuckets)
   TwoStageBuckets(
     _merge_data(a,b.first_stage),
     _merge_data(a,b.second_stage),
@@ -347,7 +347,7 @@ function _merge_data(a::AbstractInputData,b::TwoStageBuckets)
   )
 end
 
-function _trivial_table(a::Tuple{Vararg{AbstractInputData}})
+function _trivial_table(a::Tuple{Vararg{AbstractData}})
   ptrs = zeros(Int,length(a)+1)
   @inbounds for (i,ai) in enumerate(a)
     ptrs[i+1] = size(ai,2)
@@ -368,7 +368,7 @@ _get_range(::Nothing,::Int) = Colon()
 _get_range(l_to_sample_offset::AbstractVector,l::Int) = l_to_sample_offset[l]:(l_to_sample_offset[l+1]-1)
 
 # samples are stored cluster by cluster: cluster c spans (c-1)*Δ+1:c*Δ on axis 3
-function _get_clusters(a::AbstractInputData,r::UnitRange{Int},nc::Int)
+function _get_clusters(a::AbstractData,r::UnitRange{Int},nc::Int)
   K = num_samples(a)
   @check K % nc == 0 "Number of samples must be divisible by the number of clusters"
   Δ = K ÷ nc

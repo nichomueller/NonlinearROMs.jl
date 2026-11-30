@@ -137,7 +137,7 @@ end
 
 get_edge_weights(meas::MultipleMeasure) = reduce(vcat,map(get_edge_weights,get_local_measures(meas)))
 
-function integration(a::AbstractInputData,meas::InducedMeasure)
+function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
   @check size(a,2) == num_edges(meas) msg
   _integration(a,meas)
@@ -161,7 +161,7 @@ column per endpoint (`NNlib.gather`, unlike `scatter`, never accumulates, so the
 no `op`/`dstsize` to combine src/dst into one pass -- two separate gathers are needed,
 one per endpoint, then `vcat`'d along the channel axis).
 """
-function gather_data(vals::AbstractInputData,meas::InducedMeasure)
+function gather_data(vals::AbstractData,meas::InducedMeasure)
   @check size(vals,2) == num_vertices(meas) "The final dimension must match the number of graph vertices"
 
   ids_src = get_src_ids(meas)
@@ -196,10 +196,10 @@ tens of thousands, enough to exhaust Reactant's internal MLIR symbol-naming budg
 the previous dense `(nv,ne)` incidence-matrix matmul (whose own construction was a
 `setindex!`-based loop with the same problem, needing a separate precomputed-and-cached
 path to stay off the traced call stack entirely). `NNlib.scatter`'s own edge axis is
-the array's *last* dimension, not `vals`'s second (see `AbstractInputData`'s
+the array's *last* dimension, not `vals`'s second (see `AbstractData`'s
 `(D,N,K)` layout), hence the `permutedims` wrapping either side of the call.
 """
-function scatter_data(vals::AbstractInputData,meas::InducedMeasure)
+function scatter_data(vals::AbstractData,meas::InducedMeasure)
   @check size(vals,2) == num_edges(meas) "The number of columns in `vals` must match the number of graph edges"
   ids_dst = get_dst_ids(meas)
   d,_,k = size(vals)
@@ -233,7 +233,7 @@ function attention(scores::AbstractVector{T},meas::InducedMeasure) where T
 end
 
 """
-    blockwise(f,meas::MultipleMeasure,edata::AbstractInputData...) -> AbstractInputData
+    blockwise(f,meas::MultipleMeasure,edata::AbstractData...) -> AbstractData
 
 Evaluates `f(ldata...,m)` on every local measure `m` of `meas`, where `ldata` are the
 edge-indexed `edata` restricted to the edges (and, for sample-stacked spaces, to the
@@ -243,7 +243,7 @@ being injective, built on `NNlib.scatter` on plain index arrays so that nothing 
 unrolled per edge under a Reactant trace), and summed (shared samples) or concatenated
 along the sample axis (one block of samples per local space).
 """
-function blockwise(f,meas::MultipleMeasure,edata::AbstractInputData...)
+function blockwise(f,meas::MultipleMeasure,edata::AbstractData...)
   space = get_space(meas)
   l_to_sample_offset = space.l_to_sample_offset
   _check_samples(l_to_sample_offset,first(edata))
@@ -260,7 +260,7 @@ function blockwise(f,meas::MultipleMeasure,edata::AbstractInputData...)
   _combine_blocks(l_to_sample_offset,outs)
 end
 
-function expand_vertex_data(ldata::AbstractInputData,lcoord_to_coords::AbstractVector,N::Int)
+function expand_vertex_data(ldata::AbstractData,lcoord_to_coords::AbstractVector,N::Int)
   d,_,k = size(ldata)
   l′ = permutedims(ldata,(1,3,2))
   out′ = NNlib.scatter(+,l′,collect(Int,lcoord_to_coords);dstsize=(d,k,N))
@@ -285,17 +285,17 @@ function _integration(a::AbstractArray,meas::InducedMeasure)
   @notimplemented
 end
 
-function _integration(a::AbstractInputData,meas::FESpaceMeasure)
+function _integration(a::AbstractData,meas::FESpaceMeasure)
   w = get_edge_weights(meas)
   scatter_data(a.*reshape(w,1,:,1),meas)
 end
 
-function _integration(a::AbstractInputData,meas::GraphMeasure)
+function _integration(a::AbstractData,meas::GraphMeasure)
   w = get_weights(meas)
   scatter_data(a,meas) .* w
 end
 
-_integration(a::AbstractInputData,meas::MultipleMeasure) = blockwise(_integration,meas,a)
+_integration(a::AbstractData,meas::MultipleMeasure) = blockwise(_integration,meas,a)
 
 # Precomputed measure topology/weights stored in Lux states (transferred once to XDEV)
 
@@ -336,23 +336,23 @@ end
 
 # Edge-last (D,K,N) <-> (D,K,E) primitives avoiding per-layer edge permutations
 
-function _gather_data_last(x′::AbstractInputData,ids_src,ids_dst,edge_weights,rule::MPRule)
+function _gather_data_last(x′::AbstractData,ids_src,ids_dst,edge_weights,rule::MPRule)
   src′ = NNlib.gather(x′,ids_src)
   dst′ = NNlib.gather(x′,ids_dst)
   combine_message(rule,src′,dst′;edge_weights)
 end
 
-function _integration_last(y′::AbstractInputData,meas::GraphMeasure,mst)
+function _integration_last(y′::AbstractData,meas::GraphMeasure,mst)
   d,k,_ = size(y′)
   NNlib.scatter(+,y′,mst.dst_ids;dstsize=(d,k,num_vertices(meas))) .* mst.weights
 end
 
-function _integration_last(y′::AbstractInputData,meas::FESpaceMeasure,mst)
+function _integration_last(y′::AbstractData,meas::FESpaceMeasure,mst)
   d,k,_ = size(y′)
   NNlib.scatter(+,y′ .* mst.weights,mst.dst_ids;dstsize=(d,k,num_vertices(meas)))
 end
 
-function _integration_last(y′::AbstractInputData,meas::MultipleMeasure,mst)
+function _integration_last(y′::AbstractData,meas::MultipleMeasure,mst)
   space = get_space(meas)
   l_to_sample_offset = space.l_to_sample_offset
   _check_samples_last(l_to_sample_offset,y′)
