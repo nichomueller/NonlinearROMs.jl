@@ -232,16 +232,3 @@ function _is_conforming(V::FESpace)
   end
   return false
 end
-
-function _compute_offsets(x::CellPoints)
-  cellpoints = get_data(x.cellpoint)
-  offsets = zeros(Int,length(cellpoints))
-  offset = 0
-  cache = array_cache(cellpoints)
-  for cell in eachindex(cellpoints)
-    cp = getindex!(cache,cellpoints,cell)
-    offsets[cell] = offset
-    offset += length(cp)
-  end
-  offsets
-end

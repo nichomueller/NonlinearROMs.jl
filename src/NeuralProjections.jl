@@ -71,7 +71,7 @@ function EvaluationPointsIds(x::NodalPoints,celldofs::CellDof;kwargs...)
 end
 
 function EvaluationPointsIds(x::CellPoints,celldofs::CellDof;kwargs...)
-  offsets = _compute_offsets(x)
+  offsets = _compute_offsets(get_data(x.cellpoint))
   T = _dof_type(celldofs)
   f(x,offset) = EvaluationPointsIds{T}(x;offset,kwargs...)
   lazy_map(f,get_cell_coordinates(x),offsets)
@@ -111,6 +111,8 @@ function Arrays.evaluate!(cache,k::EvaluationPointsIds{T},x::AbstractVector{<:Po
   r
 end
 
+# projection matrix: evaluation point ids → values at space DoFs
+
 function build_projection(space::FESpace,points::EvaluationPoints)
   celldofs = get_fe_dof_basis(space)
   projbasis = IndicatorBasis(celldofs)
@@ -141,7 +143,7 @@ function build_projection(space::FESpace,points::EvaluationPoints)
     for ij in CartesianIndices(nids)
       i,j = Tuple(ij)
       (cols[j] == 0 || iszero(vals[i,j])) && continue
-      push!(I,to_mf_dof(rows[i],mf))
+      push!(I,_to_mf_dof(rows[i],mf))
       push!(J,cols[j])
       push!(V,vals[i,j])
     end
@@ -150,35 +152,61 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
-# evaluation matrix: DoFs of a space → values at evaluation points
+# evaluation matrix: space DoFs → values at evaluation points
 
-# per cell: global ids of the evaluation points lying in the cell
-function _cell_to_point_ids(space::FESpace,x::CellPoints)
-  ncells = num_cells(get_triangulation(space))
-  cell_points = get_cell_coordinates(x)
-  msg = "Evaluation points and FE space must be defined on the same cells"
-  @check length(cell_points) == ncells msg
-  offsets = _compute_offsets(x)
-  [offsets[cell] .+ (1:length(cell_points[cell])) for cell in 1:ncells]
+# function _cell_to_point_ids(space::FESpace,x::CellPoints{D}) where D
+#   trian_space = get_triangulation(space)
+#   trian_points = get_triangulation(x.cellpoint)
+#   @check num_cell_dims(trian_space) == D
+
+
+#   ncells = num_cells(get_triangulation(space))
+#   cell_points = get_cell_coordinates(x)
+#   msg = "Evaluation points and FE space must be defined on the same cells"
+#   @check length(cell_points) == ncells msg
+#   offsets = _compute_offsets(x)
+#   [offsets[cell] .+ (1:length(cell_points[cell])) for cell in 1:ncells]
+# end
+function _cell_to_point_ids(space::FESpace,x::CellPoints{D}) where D
+  trian_space = get_triangulation(space)
+  trian_points = get_triangulation(x.cellpoint)
+  if trian_space === trian_points
+    return _table_of_offsets(x)
+  end
+
+  model_space = get_background_model(trian_space)
+  model_points = get_background_model(trian_points)
+  # do we actually need this?
+  @notimplementedif model_space !== model_points
+  @notimplementedif num_cell_dims(trian_space) != D
+
+  sglue = get_glue(trian_space,Val(D))
+  pglue = get_glue(trian_points,Val(D))
+  pcoords = get_cell_coordinates(x)
+  mcoords = extend(pcoords,pglue.mface_to_sface)
+  scoords = lazy_map(Reindex(mcoords),sglue.tface_to_mface)
+  return _table_of_offsets(scoords)
 end
 
-# each point is located in (exactly) one cell of the triangulation of the space,
-# by the same search Gridap uses to evaluate FE functions at arbitrary points
 function _cell_to_point_ids(space::FESpace,x::NodalPoints)
   trian = get_triangulation(space)
   cell_to_pids = CellData._cell_to_pindices(x.points,trian)
-  [Int.(get(cell_to_pids,cell,Int32[])) for cell in 1:num_cells(trian)]
+  Ti = eltype(keys(cell_to_pids))
+  Tv = eltype(eltype(values(cell_to_pids)))
+  ptrs = zeros(Ti,1+num_cells(trian))
+  data = zeros(Tv,sum(length,values(cell_to_pids)))
+  count = 0
+  for (p,v) in zip(keys(cell_to_pids),values(cell_to_pids))
+    ptrs[p+1] = length(v)
+    for k in (count+1):(count+length(v))
+      data[k] = v[k-count]
+    end
+    count += length(v)
+  end
+  length_to_ptrs!(ptrs)
+  Table(data,ptrs)
 end
 
-"""
-    build_evaluation(space::FESpace,x::EvaluationPoints) -> SparseMatrixCSC
-
-Matrix of size `(num_points(x)·ncomp) × num_dofs(space)` mapping the (free and
-Dirichlet) DoF values of a function of `space` to its values at the evaluation points
-`x`: entry `((p-1)*ncomp+c, j)` is the `c`-th component of the `j`-th shape function at
-point `p`. Every point is assigned to one cell (its own cell for `CellPoints`, the
-cell found by a point search for `NodalPoints`), so no entry is assembled twice.
-"""
 function build_evaluation(space::FESpace,x::EvaluationPoints)
   T = _dof_type(get_fe_dof_basis(space))
   nc = num_indep_components(T)
@@ -207,7 +235,7 @@ function build_evaluation(space::FESpace,x::EvaluationPoints)
       v = _component(φx[a,j],c)
       iszero(v) && continue
       push!(I,(pid-1)*nc+c)
-      push!(J,to_mf_dof(dof,nf))
+      push!(J,_to_mf_dof(dof,nf))
       push!(V,v)
     end
   end
@@ -341,7 +369,7 @@ function _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
     dofs = getindex!(cache,cellids,cell)
     for dof in dofs
       if dof < 0
-        diri_vals[to_mf_dof(dof,nfdofs)] = dv[-dof]
+        diri_vals[_to_mf_dof(dof,nfdofs)] = dv[-dof]
       end
     end
   end
@@ -357,18 +385,45 @@ function _get_diri_values!(
     for dof in dofs
       if dof < 0
         for l in param_eachindex(diri_vals)
-          diri_vals.data[to_mf_dof(dof,nfdofs),l] = dv.data[-dof,l]
+          diri_vals.data[_to_mf_dof(dof,nfdofs),l] = dv.data[-dof,l]
         end
       end
     end
   end
 end
 
-# c-th (independent) component of a value
 _component(v::Number,c::Int) = (@check c == 1; v)
 _component(v::MultiValue,c::Int) = v.data[c]
 
-function to_mf_dof(dof::Int,nfree::Int)
+function _compute_offsets(cellpoints)
+  offsets = zeros(Int,length(cellpoints))
+  offset = 0
+  cache = array_cache(cellpoints)
+  for cell in eachindex(cellpoints)
+    cp = getindex!(cache,cellpoints,cell)
+    offsets[cell] = offset
+    offset += length(cp)
+  end
+  offsets
+end
+
+function _table_of_offsets(cellpoints)
+  offsets = _compute_offsets(cellpoints)
+  Ti = eltype(offsets)
+  ptrs = zeros(Ti,1+length(offsets))
+  data = zeros(Ti,sum(length,cellpoints))
+  count = 0
+  for i in eachindex(offsets)
+    ptrs[count+1] = p
+    for k in (count+1):(count+length(v))
+      data[k] = v[k-count]
+    end
+    count += length(v)
+  end
+  ptrs = vcat(zero(eltype(offsets)),offsets)
+end
+
+function _to_mf_dof(dof::Int,nfree::Int)
   if dof > 0
     return dof
   else
