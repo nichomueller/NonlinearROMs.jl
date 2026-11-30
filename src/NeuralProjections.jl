@@ -154,92 +154,116 @@ end
 
 # evaluation matrix: space DoFs → values at evaluation points
 
-# function _cell_to_point_ids(space::FESpace,x::CellPoints{D}) where D
-#   trian_space = get_triangulation(space)
-#   trian_points = get_triangulation(x.cellpoint)
-#   @check num_cell_dims(trian_space) == D
-
-
-#   ncells = num_cells(get_triangulation(space))
-#   cell_points = get_cell_coordinates(x)
-#   msg = "Evaluation points and FE space must be defined on the same cells"
-#   @check length(cell_points) == ncells msg
-#   offsets = _compute_offsets(x)
-#   [offsets[cell] .+ (1:length(cell_points[cell])) for cell in 1:ncells]
-# end
-function _cell_to_point_ids(space::FESpace,x::CellPoints{D}) where D
-  trian_space = get_triangulation(space)
-  trian_points = get_triangulation(x.cellpoint)
-  if trian_space === trian_points
-    return _table_of_offsets(x)
-  end
-
-  model_space = get_background_model(trian_space)
-  model_points = get_background_model(trian_points)
-  # do we actually need this?
-  @notimplementedif model_space !== model_points
-  @notimplementedif num_cell_dims(trian_space) != D
-
-  sglue = get_glue(trian_space,Val(D))
-  pglue = get_glue(trian_points,Val(D))
-  pcoords = get_cell_coordinates(x)
-  mcoords = extend(pcoords,pglue.mface_to_sface)
-  scoords = lazy_map(Reindex(mcoords),sglue.tface_to_mface)
-  return _table_of_offsets(scoords)
+struct PointEvalMap{A,B,C} <: Map
+  basis::A 
+  points::B
+  cellpids::C
 end
 
-function _cell_to_point_ids(space::FESpace,x::NodalPoints)
+function PointEvalMap(space::FESpace,x::EvaluationPoints)
   trian = get_triangulation(space)
-  cell_to_pids = CellData._cell_to_pindices(x.points,trian)
-  Ti = eltype(keys(cell_to_pids))
-  Tv = eltype(eltype(values(cell_to_pids)))
-  ptrs = zeros(Ti,1+num_cells(trian))
-  data = zeros(Tv,sum(length,values(cell_to_pids)))
-  count = 0
-  for (p,v) in zip(keys(cell_to_pids),values(cell_to_pids))
-    ptrs[p+1] = length(v)
-    for k in (count+1):(count+length(v))
-      data[k] = v[k-count]
-    end
-    count += length(v)
-  end
-  length_to_ptrs!(ptrs)
-  Table(data,ptrs)
+  basis = get_fe_basis(space)
+  cellp = _cell_to_point_ids(trian,x)
+  PointEvalMap(get_array(basis),x.points,cellp)
 end
 
-function build_evaluation(space::FESpace,x::EvaluationPoints)
-  T = _dof_type(get_fe_dof_basis(space))
-  nc = num_indep_components(T)
-  nf = num_free_dofs(space)
-  m = num_points(x)*nc
+function Arrays.return_cache(a::PointEvalMap,cell::Int)
+  cachep = array_cache(a.cellpids)
+  cacheφ = array_cache(a.basis)
+  p = getindex!(cachep,a.cellpids,1)
+  φ = getindex!(cacheφ,a.basis,1)
+  cacheφx = return_cache(φ,a.points[p])
+  cachep,cacheφ,cacheφx
+end
+
+function Arrays.evaluate!(cache,a::PointEvalMap,cell::Int)
+  cachep,cacheφ,cacheφx = cache
+  p = getindex!(cachep,a.cellpids,cell)
+  φ = getindex!(cacheφ,a.basis,cell)
+  evaluate!(cacheφx,φ,a.points[p])
+end
+
+function build_cellvals(space::FESpace,x::EvaluationPoints)
+  trian = get_triangulation(space)
+  basis = get_fe_basis(space)
+  evalmap = PointEvalMap(basis,x)
+  lazy_map(evalmap,1:num_cells(trian))
+end
+
+# function build_evaluation(space::FESpace,x::EvaluationPoints)
+#   T = _dof_type(get_fe_dof_basis(space))
+#   nc = num_indep_components(T)
+#   nf = num_free_dofs(space)
+#   m = num_points(x)*nc
+#   n = num_dofs(space)
+
+#   cell_pids = _cell_to_point_ids(space,x)
+#   cell_φ = get_array(get_fe_basis(space))   # shape functions, physical domain
+#   cell_dofs = get_cell_dof_ids(space)
+#   points = get_points(x)                   # global (physical) points, in id order
+
+#   cacheφ = array_cache(cell_φ)
+#   cached = array_cache(cell_dofs)
+
+#   I = Int[]
+#   J = Int[]
+#   V = TData[]
+#   for cell in eachindex(cell_pids)
+#     pids = cell_pids[cell]
+#     isempty(pids) && continue
+#     φ = getindex!(cacheφ,cell_φ,cell)
+#     dofs = getindex!(cached,cell_dofs,cell)
+#     φx = evaluate(φ,points[pids])          # (points in cell) × (cell DoFs)
+#     for (a,pid) in enumerate(pids), (j,dof) in enumerate(dofs), c in 1:nc
+#       v = _component(φx[a,j],c)
+#       iszero(v) && continue
+#       push!(I,(pid-1)*nc+c)
+#       push!(J,_to_mf_dof(dof,nf))
+#       push!(V,v)
+#     end
+#   end
+#   sparse(I,J,V,m,n)
+# end
+function build_evaluation(space::FESpace,points::EvaluationPoints)
+  celldofs = get_fe_dof_basis(space)
+  projids = EvaluationPointsIds(points,celldofs)
+
+  xref = get_cell_dof_points(celldofs)
+  xphys = change_domain(xref,PhysicalDomain())
+
+  cellrows = lazy_map(evaluate,projids,get_data(xphys))
+  cellcols = get_cell_dof_ids(space)
+  cellvals = build_cellvals(space,points)
+
+  cachei = array_cache(cellrows)
+  cachej = array_cache(cellcols)
+  cachev = array_cache(cellvals)
+
+  m = num_ids(projids)
+  nc = num_comps(projids)
   n = num_dofs(space)
-
-  cell_pids = _cell_to_point_ids(space,x)
-  cell_φ = get_array(get_fe_basis(space))   # shape functions, physical domain
-  cell_dofs = get_cell_dof_ids(space)
-  points = get_points(x)                   # global (physical) points, in id order
-
-  cacheφ = array_cache(cell_φ)
-  cached = array_cache(cell_dofs)
+  nf = num_free_dofs(space)
 
   I = Int[]
   J = Int[]
   V = TData[]
-  for cell in eachindex(cell_pids)
-    pids = cell_pids[cell]
-    isempty(pids) && continue
-    φ = getindex!(cacheφ,cell_φ,cell)
-    dofs = getindex!(cached,cell_dofs,cell)
-    φx = evaluate(φ,points[pids])          # (points in cell) × (cell DoFs)
-    for (a,pid) in enumerate(pids), (j,dof) in enumerate(dofs), c in 1:nc
-      v = _component(φx[a,j],c)
-      iszero(v) && continue
-      push!(I,(pid-1)*nc+c)
-      push!(J,_to_mf_dof(dof,nf))
-      push!(V,v)
+  for cell in eachindex(cellvals)
+    rows = getindex!(cachei,cellrows,cell)
+    cols = getindex!(cachej,cellcols,cell)
+    vals = getindex!(cachev,cellvals,cell)
+    for lnode in eachindex(vals)
+      for comp in 1:nc
+        v = component(vals[lnode],comp)
+        iszero(v) && continue
+        ldof = comp + (lnode-1)*nc
+        push!(I,rows[ldof])
+        push!(J,to_mf_dof(cols[ldof],nf))
+        push!(V,v)
+      end
     end
   end
-  sparse(I,J,V,m,n)
+  
+  return sparse(I,J,V,m,n)
 end
 
 function num_dofs(space::FESpace)
@@ -395,6 +419,44 @@ end
 _component(v::Number,c::Int) = (@check c == 1; v)
 _component(v::MultiValue,c::Int) = v.data[c]
 
+function _cell_to_point_ids(trian::FESpace,x::CellPoints{D}) where D
+  trian_points = get_triangulation(x.cellpoint)
+  if trian === trian_points
+    return _table_of_offsets(get_data(x.cellpoint))
+  end
+
+  model = get_background_model(trian)
+  model_points = get_background_model(trian_points)
+  # do we actually need this?
+  @notimplementedif model !== model_points
+  @notimplementedif num_cell_dims(trian) != D
+
+  sglue = get_glue(trian,Val(D))
+  pglue = get_glue(trian_points,Val(D))
+  pcoords = get_cell_coordinates(x)
+  mcoords = extend(pcoords,pglue.mface_to_sface)
+  scoords = lazy_map(Reindex(mcoords),sglue.tface_to_mface)
+  return _table_of_offsets(scoords)
+end
+
+function _cell_to_point_ids(trian::Triangulation,x::NodalPoints)
+  cell_to_pids = CellData._cell_to_pindices(x.points,trian)
+  Ti = eltype(keys(cell_to_pids))
+  Tv = eltype(eltype(values(cell_to_pids)))
+  ptrs = zeros(Ti,1+num_cells(trian))
+  data = zeros(Tv,sum(length,values(cell_to_pids)))
+  count = 0
+  for (p,v) in zip(keys(cell_to_pids),values(cell_to_pids))
+    ptrs[p+1] = length(v)
+    for k in (count+1):(count+length(v))
+      data[k] = v[k-count]
+    end
+    count += length(v)
+  end
+  length_to_ptrs!(ptrs)
+  Table(data,ptrs)
+end
+
 function _compute_offsets(cellpoints)
   offsets = zeros(Int,length(cellpoints))
   offset = 0
@@ -409,18 +471,14 @@ end
 
 function _table_of_offsets(cellpoints)
   offsets = _compute_offsets(cellpoints)
+  ndata = last(offsets) + length(last(cellpoints))
   Ti = eltype(offsets)
-  ptrs = zeros(Ti,1+length(offsets))
-  data = zeros(Ti,sum(length,cellpoints))
-  count = 0
-  for i in eachindex(offsets)
-    ptrs[count+1] = p
-    for k in (count+1):(count+length(v))
-      data[k] = v[k-count]
-    end
-    count += length(v)
+  ptrs = ones(Ti,1+length(offsets))
+  data = Ti.(1:ndata)
+  for (i,o) in enumerate(offsets)
+    ptrs[i+1] += o
   end
-  ptrs = vcat(zero(eltype(offsets)),offsets)
+  Table(data,ptrs)
 end
 
 function _to_mf_dof(dof::Int,nfree::Int)

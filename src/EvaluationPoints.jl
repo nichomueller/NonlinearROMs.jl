@@ -51,6 +51,8 @@ function discretise(a,x::EvaluationPoints)
 end
 
 interp(a,x::EvaluationPoints) = @abstractmethod
+get_points(x::EvaluationPoints) = @abstractmethod
+num_points(x::EvaluationPoints) = length(get_points(x))
 
 """
     struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
@@ -66,23 +68,16 @@ struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
   points::A
 end
 
-function NodalPoints(x::AbstractMatrix{<:Real})
-  D = size(x,1)
-  points = map(i -> Point(ntuple(d -> x[d,i],D)),axes(x,2))
-  NodalPoints(points)
-end
-
-NodalPoints(a::Grid) = NodalPoints(collect(get_node_coordinates(a)))
+NodalPoints(a::Grid) = NodalPoints(collect1d(get_node_coordinates(a)))
+NodalPoints(V::FESpace) = NodalPoints(get_triangulation(V))
 
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
-EvaluationPoints(x::AbstractMatrix{<:Real}) = NodalPoints(x)
 
 # evaluating a CellField at arbitrary points requires a cell search
 interp(a::CellField,x::NodalPoints) = a(x.points)
 interp(a::Function,x::NodalPoints) = map(a,x.points)
 
 get_points(x::NodalPoints) = x.points
-num_points(x::NodalPoints) = length(x.points)
 
 """
     struct CellPoints{D,A<:CellPoint} <: EvaluationPoints{D}
@@ -107,11 +102,14 @@ struct CellPoints{D,A<:CellPoint} <: EvaluationPoints{D}
   end
 end
 
-for f in (:EvaluationPoints,:CellPoints), T in (:Grid,:CellDatum,:Measure)
+for f in (:EvaluationPoints,:CellPoints), T in (:Grid,:Measure)
   @eval begin
     $f(a::$T) = CellPoints(get_cell_points(a))
   end
 end
+
+CellPoints(celldofs::CellDof) = CellPoints(get_cell_dof_points(celldofs))
+CellPoints(V::FESpace) = CellPoints(get_fe_dof_basis(V))
 
 # physical coordinates, per cell
 function get_cell_coordinates(x::CellPoints)
@@ -124,7 +122,6 @@ interp(a::Function,x::CellPoints) = collect1d(lazy_map(Broadcasting(a),get_cell_
 
 # flattened cell by cell (the order of the point ids, see _compute_offsets)
 get_points(x::CellPoints) = collect1d(get_cell_coordinates(x))
-num_points(x::CellPoints) = sum(length,get_cell_coordinates(x);init=0)
 
 """
     EvaluationPoints(V::SingleFieldFESpace) -> EvaluationPoints
@@ -141,11 +138,10 @@ Only the points are kept: mapping point values to the DoFs of `V` (nodal
 interpolation, moments) is the job of the projection onto `V`.
 """
 function EvaluationPoints(V::SingleFieldFESpace)
-  celldofs = get_fe_dof_basis(V)
-  if _is_nodal_dof(celldofs) && _is_conforming(V)
-    NodalPoints(get_coords(V))
+  if _is_nodal(V) && _is_conforming(V)
+    NodalPoints(V)
   else
-    CellPoints(get_cell_dof_points(celldofs))
+    CellPoints(V)
   end
 end
 
@@ -205,8 +201,9 @@ end
 
 # utils
 
-_is_nodal_dof(a::CellDof) = _is_nodal_dof(testitem(get_data(a)))
-_is_nodal_dof(b::AbstractArray{T}) where T = T <: PointValue
+_is_nodal(V::FESpace) = _is_nodal(get_fe_dof_basis(V))
+_is_nodal(b::CellDof) = _is_nodal(testitem(get_data(b)))
+_is_nodal(b::AbstractArray{T}) where T = T <: PointValue
 
 _dof_type(a::CellDof) = _dof_type(testitem(get_data(a)))
 _dof_type(b::LagrangianDofBasis{P,V}) where {P,V} = V
