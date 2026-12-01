@@ -212,16 +212,23 @@ end
 
 abstract type NeuralProjection <: Function end
 
+project(a::NeuralProjection,data) = @notimplemented
 interpolate(a::NeuralProjection,data) = @notimplemented
+
+function project(a::NeuralProjection,data::AbstractData)
+  D,N,K = size(data)
+  mat = reshape(data,D*N,K)
+  amat = _project(a,mat)
+  reshape(amat,D,:,K)
+end
 
 function interpolate(a::NeuralProjection,data::AbstractData)
   D,N,K = size(data)
   mat = reshape(data,D*N,K)
-  amat = apply_interpolation(a,mat)
-  reshape(amat,D,:,K)
+  _interpolate(a,mat)
 end
 
-apply_interpolation(a::NeuralProjection,x) = @abstractmethod
+_project(a::NeuralProjection,x) = @abstractmethod
 
 Projection(args...) = @abstractmethod
 L2Projection(args...;kwargs...) = @abstractmethod
@@ -230,7 +237,8 @@ struct NoProjection <: NeuralProjection end
 
 Projection() = NoProjection()
 
-apply_interpolation(::NoProjection,x) = x
+_project(::NoProjection,x) = x
+_interpolate(::NoProjection,x) = x
 
 Base.:∘(a::NoProjection,b::NeuralProjection) = b
 Base.:∘(a::NeuralProjection,b::NoProjection) = a
@@ -259,13 +267,18 @@ function L2Projection(space::FESpace,points::EvaluationPoints;lumped=true)
   LinearProjection(space,points,M \ P,diri)
 end
 
-apply_interpolation(a::LinearProjection,x) = a.projection * x + a.dirichlet
+_project(a::LinearProjection,x) = a.projection * x + a.dirichlet
+
+function _interpolate(a::LinearProjection,x)
+  Px = a.projection * x |> ConsecutiveParamArray
+  FEFunction(a.space,Px) # also includes dirichlet values
+end
 
 function Base.:∘(a::LinearProjection,b::LinearProjection)
   Pb2b = b.projection # ndofs_b x npoints_b
-  Pa2b = build_evaluation(b.space,a.points) # npoints_a x ndofs_b
+  Pb2a = build_evaluation(b.space,a.points) # npoints_a x ndofs_b
   Pa2a = a.projection # ndofs_a x npoints_a
-  change_basis = Pa2a * Pa2b # ndofs_a x ndofs_b
+  change_basis = Pa2a * Pb2a # ndofs_a x ndofs_b
 
   P = change_basis * Pb2b
   d = change_basis * b.dirichlet + a.dirichlet

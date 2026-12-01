@@ -24,7 +24,7 @@ combine_message(::AnchoredMP,src,dst,args...) = vcat(dst,src .- dst,args...)
 
 struct DifferenceMP <: MPRule end
 
-combine_message(::DifferenceMP,src,dst;edge_weights=nothing) = src .- dst
+combine_message(::DifferenceMP,src,dst;kwargs...) = src .- dst
 combine_message(::DifferenceMP,src,dst,args...) = src .- dst
 
 struct CompositeMP <: MPRule end
@@ -37,32 +37,77 @@ function combine_message(::CompositeMP,src,dst,w)
   combine_message(PlainMP(),combine_message(DifferenceMP(),src,dst),w)
 end
 
-# measures
-
-function compute_weights(f::DiscreteSpace)
-  @abstractmethod
+function compute_weights(proj::NeuralProjection)
+  proj
 end
 
-function compute_weights(f::FunctionSpace{<:FESpace})
-  assemble_norm(L2(),f)
+function compute_weights(space::FESpace,points::EvaluationPoints=EvaluationPoints(space))
+  proj = L2Projection(space,points)
+  compute_weights(proj)
 end
 
-function compute_weights(f::GraphInducedSpace)
-  graph = get_graph(f)
+function compute_weights(graph::AbstractGraph)
   deg = zeros(Int,nv(graph))
   for d in get_dst_ids(f)
     deg[d] += 1
   end
-  inv_deg = TData[d > 0 ? inv(TData(d)) : zero(TData) for d in deg]
+  @check maximum(deg) == nv(graph)
+  inv_deg = zeros(TData,nv(graph))
+  for (i,di) in enumerate(deg)
+    iszero(di) && continue
+    inv_deg[i] = TData(inv(di))
+  end
   return reshape(inv_deg,1,nv(graph),1)
 end
 
-compute_weights(f::MultipleSpaces) = map(compute_weights,f.lspaces)
+function compute_weights(graph::AbstractGraph)
+  w = get_edge_weights(graph)
+  wmax = maximum(w)
+  wmax > 0 && (w ./= wmax)
+  TData.(w)
+end
 
-struct InducedMeasure{A<:DiscreteSpace,B,C<:MPRule}
-  space::A
+struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
+  graph::A
+  src_ids::B
+  dst_ids::B
+  weights::C
+end
+
+function GraphCache(graph::AbstractGraph)
+  e = edges(graph)
+  src_ids,dst_ids = map(e) do e
+    (src(e),dst(e))
+  end |> tuple_of_arrays
+  w = get_edge_weights(graph)
+  GraphCache(graph,src_ids,dst_ids,w)
+end
+
+function GraphCache(graph::BipartiteGraph)
+  src_edges = edges(graph.in_graph)
+  dst_edges = edges(graph.out_graph)
+  @check length(src_edges) == length(dst_edges)
+  src_ids,dst_ids = map(zip(src_edges,dst_edges)) do srce,dste
+    (src(srce),dst(dste))
+  end |> tuple_of_arrays
+  w = get_edge_weights(graph)
+  GraphCache(graph,src_ids,dst_ids,w)
+end
+
+num_vertices(cache::GraphCache) = nv(cache.graph)
+num_edges(cache::GraphCache) = ne(cache.graph)
+get_src_ids(cache::GraphCache) = cache.src_ids
+get_dst_ids(cache::GraphCache) = cache.dst_ids
+get_edge_weights(cache::GraphCache) = cache.weights
+
+struct InducedMeasure{A<:MPRule,B,C}
+  rule::A
   weights::B
-  message_rule::C
+  metadata::C
+end
+
+function InducedMeasure(rule::MPRule,weights)
+  InducedMeasure(rule,weights,nothing)
 end
 
 function InducedMeasure(space::DiscreteSpace;message_rule::MPRule=MPRule())
@@ -70,77 +115,58 @@ function InducedMeasure(space::DiscreteSpace;message_rule::MPRule=MPRule())
   InducedMeasure(space,weights,message_rule)
 end
 
-function InducedMeasure(space::DiscreteSpace,weights;message_rule::MPRule=MPRule())
-  InducedMeasure(space,weights,message_rule)
+function InducedMeasure(rule::MPRule,graph::AbstractGraph)
+  weights = compute_weights(graph)
+  metadata = GraphCache(graph)
+  InducedMeasure(rule,weights,metadata)
 end
 
-integration(a,meas::InducedMeasure) = @abstractmethod
-get_space(meas::InducedMeasure) = meas.space
+function InducedMeasure(rule::MPRule,args...)
+  weights = compute_weights(args...)
+  InducedMeasure(rule,weights)
+end
+
+function InducedMeasure(args...;message_rule::MPRule=MPRule())
+  InducedMeasure(message_rule,args...)
+end
+
 get_weights(meas::InducedMeasure) = meas.weights
-get_message_rule(meas::InducedMeasure) = meas.message_rule
-
-get_graph(meas::InducedMeasure) = get_graph(get_space(meas))
-num_vertices(meas::InducedMeasure) = nv(get_graph(meas))
-num_edges(meas::InducedMeasure) = ne(get_graph(meas))
-
-const FESpaceMeasure = InducedMeasure{<:FunctionSpace{<:FESpace},<:AbstractSparseMatrix}
-
-num_vertices(meas::FESpaceMeasure) = size(get_weights(meas),1)
-num_edges(meas::FESpaceMeasure) = nnz(get_weights(meas))
-get_src_ids(meas::FESpaceMeasure) = findnz(get_weights(meas))[2]
-get_dst_ids(meas::FESpaceMeasure) = findnz(get_weights(meas))[1]
-get_edge_weights(meas::FESpaceMeasure) = nonzeros(get_weights(meas))
-
-const GraphMeasure = InducedMeasure{<:GraphInducedSpace,<:AbstractArray}
-
-get_src_ids(meas::GraphMeasure) = get_src_ids(get_space(meas))
-get_dst_ids(meas::GraphMeasure) = get_dst_ids(get_space(meas))
-get_edge_weights(meas::GraphMeasure) = get_edge_weights(get_space(meas))
-
-"""
-    const MultipleMeasure = InducedMeasure{<:MultipleSpaces,<:Tuple}
-
-Measure induced by a [`MultipleSpaces`](@ref) of [`FunctionSpace`](@ref)s or
-[`GraphInducedSpace`](@ref)s, `weights` holding one entry per local space. Its edges
-are those of the local measures (see [`get_local_measures`](@ref)), concatenated block
-by block and relabelled with the global vertex ids, so `gather_data`/`kv` work on
-the global, vertex-indexed data as for any other measure. Integration is carried out
-block by block on the local measures, then
-- summed over the blocks when the local spaces share their samples (multi-field);
-- concatenated along the sample axis otherwise (one block of samples per local space,
-  e.g. several PDEs on a moving geometry), so that every sample is integrated on its
-  own local measure only. The samples are then tied to the blocks, and cannot be
-  batched.
-"""
-const MultipleMeasure = InducedMeasure{<:MultipleSpaces,<:Tuple}
-
-function get_local_measures(meas::MultipleMeasure)
-  space = get_space(meas)
-  rule = get_message_rule(meas)
-  map((s,w) -> InducedMeasure(s,w,rule),space.lspaces,get_weights(meas))
-end
-
-num_vertices(meas::MultipleMeasure) = num_coords(get_space(meas))
-num_edges(meas::MultipleMeasure) = sum(num_edges,get_local_measures(meas))
-
-for F in (:get_src_ids,:get_dst_ids)
-  @eval begin
-    function $F(meas::MultipleMeasure)
-      l_to_lcoord_to_coords = get_space(meas).l_to_lcoord_to_coords
-      ids = map(enumerate(get_local_measures(meas))) do (l,m)
-        l_to_lcoord_to_coords[l][$F(m)]
-      end
-      reduce(vcat,ids)
-    end
-  end
-end
-
-get_edge_weights(meas::MultipleMeasure) = reduce(vcat,map(get_edge_weights,get_local_measures(meas)))
+get_message_rule(meas::InducedMeasure) = meas.rule
 
 function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
   @check size(a,2) == num_edges(meas) msg
   _integration(a,meas)
+end
+
+function _integration(a::AbstractData,meas::InducedMeasure)
+  @notimplemented
+end
+
+const IntegralMeasure{A<:MPRule} = InducedMeasure{A,<:NeuralProjection,Nothing}
+
+num_vertices(meas::IntegralMeasure) = size(get_weights(meas),1)
+num_edges(meas::IntegralMeasure) = nnz(get_weights(meas))
+get_src_ids(meas::IntegralMeasure) = findnz(get_weights(meas))[2]
+get_dst_ids(meas::IntegralMeasure) = findnz(get_weights(meas))[1]
+get_edge_weights(meas::IntegralMeasure) = nonzeros(get_weights(meas))
+
+function _integration(a::AbstractData,meas::IntegralMeasure)
+  w = get_edge_weights(meas)
+  scatter_data(a.*reshape(w,1,:,1),meas)
+end
+
+const GraphMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractVector,<:GraphCache}
+
+num_vertices(meas::GraphMeasure) = num_vertices(meas.metadata)
+num_edges(meas::GraphMeasure) = num_edges(meas.metadata)
+get_src_ids(meas::GraphMeasure) = get_src_ids(meas.metadata)
+get_dst_ids(meas::GraphMeasure) = get_dst_ids(meas.metadata)
+get_edge_weights(meas::GraphMeasure) = get_edge_weights(meas.metadata)
+
+function _integration(a::AbstractData,meas::GraphMeasure)
+  w = get_weights(meas)
+  scatter_data(a,meas) .* w
 end
 
 """
@@ -225,161 +251,9 @@ edge, no channel/sample axes), so no `permutedims` wrapping is needed here, unli
 function attention(scores::AbstractVector{T},meas::InducedMeasure) where T
   @check length(scores) == num_edges(meas) "The number of scores must match the number of graph edges"
   ids_dst = get_dst_ids(meas)
-  maxs = NNlib.scatter(max,scores,ids_dst;dstsize=(num_vertices(meas),),init=T(-Inf))
+  maxs = NNlib.scatter(max,scores,ids_dst;dstsize=(num_vertices(meas),),init=typemin(T))
   α = exp.(scores .- maxs[ids_dst])
   sums = NNlib.scatter(+,α,ids_dst;dstsize=(num_vertices(meas),))
   α ./= sums[ids_dst]
   return α
-end
-
-"""
-    blockwise(f,meas::MultipleMeasure,edata::AbstractData...) -> AbstractData
-
-Evaluates `f(ldata...,m)` on every local measure `m` of `meas`, where `ldata` are the
-edge-indexed `edata` restricted to the edges (and, for sample-stacked spaces, to the
-samples) of `m`, and `f` returns local vertex-indexed data. The local results are then
-expanded onto the global vertices via `l_to_lcoord_to_coords` (a placement, these maps
-being injective, built on `NNlib.scatter` on plain index arrays so that nothing is
-unrolled per edge under a Reactant trace), and summed (shared samples) or concatenated
-along the sample axis (one block of samples per local space).
-"""
-function blockwise(f,meas::MultipleMeasure,edata::AbstractData...)
-  space = get_space(meas)
-  l_to_sample_offset = space.l_to_sample_offset
-  _check_samples(l_to_sample_offset,first(edata))
-  lmeas = get_local_measures(meas)
-  N = num_vertices(meas)
-  eoff = 0
-  outs = map(enumerate(lmeas)) do (l,m)
-    edges = (eoff+1):(eoff+num_edges(m))
-    eoff += num_edges(m)
-    samples = _get_range(l_to_sample_offset,l)
-    ldata = map(a -> a[:,edges,samples],edata)
-    expand_vertex_data(f(ldata...,m),space.l_to_lcoord_to_coords[l],N)
-  end
-  _combine_blocks(l_to_sample_offset,outs)
-end
-
-function expand_vertex_data(ldata::AbstractData,lcoord_to_coords::AbstractVector,N::Int)
-  d,_,k = size(ldata)
-  l′ = permutedims(ldata,(1,3,2))
-  out′ = NNlib.scatter(+,l′,collect(Int,lcoord_to_coords);dstsize=(d,k,N))
-  permutedims(out′,(1,3,2))
-end
-
-_combine_blocks(::Nothing,outs) = reduce(+,outs)
-_combine_blocks(::AbstractVector,outs) = cat(outs...;dims=3)
-
-_check_samples(::Nothing,a) = nothing
-
-function _check_samples(l_to_sample_offset::AbstractVector,a)
-  msg = """The data has $(size(a,3)) samples, but the measure expects $(last(l_to_sample_offset)-1),
-  one block per local space: the samples of a MultipleSpaces with sample offsets cannot be
-  batched (use a full batch, `batch_size=0`)"""
-  @check size(a,3) == last(l_to_sample_offset)-1 msg
-end
-
-# utils
-
-function _integration(a::AbstractArray,meas::InducedMeasure)
-  @notimplemented
-end
-
-function _integration(a::AbstractData,meas::FESpaceMeasure)
-  w = get_edge_weights(meas)
-  scatter_data(a.*reshape(w,1,:,1),meas)
-end
-
-function _integration(a::AbstractData,meas::GraphMeasure)
-  w = get_weights(meas)
-  scatter_data(a,meas) .* w
-end
-
-_integration(a::AbstractData,meas::MultipleMeasure) = blockwise(_integration,meas,a)
-
-# Precomputed measure topology/weights stored in Lux states (transferred once to XDEV)
-
-measure_state(::InducedMeasure) = nothing
-
-function measure_state(meas::GraphMeasure)
-  (
-    src_ids = get_src_ids(meas),
-    dst_ids = get_dst_ids(meas),
-    edge_weights = get_edge_weights(meas),
-    weights = permutedims(get_weights(meas),(1,3,2)),
-  )
-end
-
-function measure_state(meas::FESpaceMeasure)
-  rows,cols,vals = findnz(get_weights(meas))
-  (
-    src_ids = cols,
-    dst_ids = rows,
-    edge_weights = vals,
-    weights = reshape(vals,1,1,length(vals)),
-  )
-end
-
-function measure_state(meas::MultipleMeasure)
-  space = get_space(meas)
-  lmeas = get_local_measures(meas)
-  l_states = map(measure_state,lmeas)
-  l_coords = ntuple(l -> collect(Int,space.l_to_lcoord_to_coords[l]),length(lmeas))
-  (
-    src_ids = get_src_ids(meas),
-    dst_ids = get_dst_ids(meas),
-    edge_weights = get_edge_weights(meas),
-    local_states = l_states,
-    local_coords = l_coords,
-  )
-end
-
-# Edge-last (D,K,N) <-> (D,K,E) primitives avoiding per-layer edge permutations
-
-function _gather_data_last(x′::AbstractData,ids_src,ids_dst,edge_weights,rule::MPRule)
-  src′ = NNlib.gather(x′,ids_src)
-  dst′ = NNlib.gather(x′,ids_dst)
-  combine_message(rule,src′,dst′;edge_weights)
-end
-
-function _integration_last(y′::AbstractData,meas::GraphMeasure,mst)
-  d,k,_ = size(y′)
-  NNlib.scatter(+,y′,mst.dst_ids;dstsize=(d,k,num_vertices(meas))) .* mst.weights
-end
-
-function _integration_last(y′::AbstractData,meas::FESpaceMeasure,mst)
-  d,k,_ = size(y′)
-  NNlib.scatter(+,y′ .* mst.weights,mst.dst_ids;dstsize=(d,k,num_vertices(meas)))
-end
-
-function _integration_last(y′::AbstractData,meas::MultipleMeasure,mst)
-  space = get_space(meas)
-  l_to_sample_offset = space.l_to_sample_offset
-  _check_samples_last(l_to_sample_offset,y′)
-  lmeas = get_local_measures(meas)
-  N = num_vertices(meas)
-  d = size(y′,1)
-  eoff = 0
-  outs = map(enumerate(lmeas)) do (l,m)
-    ne_m = num_edges(m)
-    edges = (eoff + 1):(eoff + ne_m)
-    eoff += ne_m
-    samples = _get_range(l_to_sample_offset,l)
-    ly′ = y′[:,samples,edges]
-    lout′ = _integration_last(ly′,m,mst.local_states[l])
-    NNlib.scatter(+,lout′,mst.local_coords[l];dstsize=(d,size(lout′,2),N))
-  end
-  _combine_blocks_last(l_to_sample_offset,outs)
-end
-
-_combine_blocks_last(::Nothing,outs) = reduce(+,outs)
-_combine_blocks_last(::AbstractVector,outs) = cat(outs...;dims=2)
-
-_check_samples_last(::Nothing,a) = nothing
-
-function _check_samples_last(l_to_sample_offset::AbstractVector,a)
-  msg = """The data has $(size(a,2)) samples, but the measure expects $(last(l_to_sample_offset)-1),
-  one block per local space: the samples of a MultipleSpaces with sample offsets cannot be
-  batched (use a full batch, `batch_size=0`)"""
-  @check size(a,2) == last(l_to_sample_offset) - 1 msg
 end

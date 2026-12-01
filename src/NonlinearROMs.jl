@@ -27,7 +27,6 @@ using Enzyme
 using FFTW
 using FillArrays
 using ForwardDiff
-using Graphs
 using LinearAlgebra
 using Lux
 using MLUtils
@@ -38,6 +37,9 @@ using Random
 using Reactant
 using SparseArrays
 using Statistics
+
+using Graphs
+using Graphs.SimpleGraphs
 
 using Gridap
 using Gridap.Algebra
@@ -68,7 +70,7 @@ import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid
 import Gridap.ReferenceFEs: PointValue
 import GridapROMs.ParamODEs: TransientParamFESolution
-import GridapROMs.RBSteady: Projection
+import GridapROMs.RBSteady: Projection,project
 import Lux: AbstractLuxLayer
 import Random: AbstractRNG
 import SparseArrays: AbstractSparseMatrix
@@ -98,8 +100,6 @@ export FeatureKernelFormatter
 export StateKernelFormatter
 export FullKernelFormatter
 export Sampler
-export cat_channels
-export cat_samples
 include("DataInterface.jl")
 
 export WeightedSimpleDiGraph
@@ -123,21 +123,9 @@ export NoProjection
 export LinearProjection
 export EvaluationPointsIds
 export build_projection
+export interpolate
+export project
 include("NeuralProjections.jl")
-
-export DiscreteSpace
-export TrainingSpace
-export InputSpace
-export OutputSpace
-export FunctionSpace
-export GraphInducedSpace
-export MultipleSpaces
-export get_coords
-export get_features
-export get_graph
-export get_message_rule
-export to_element
-include("DiscreteSpaces.jl")
 
 export InducedMeasure
 export FESpaceMeasure
@@ -148,7 +136,6 @@ export AnchoredMP
 export DifferenceMP
 export CompositeMP
 export combine_message
-export get_space
 export integration
 include("InducedMeasures.jl")
 

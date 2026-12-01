@@ -29,7 +29,7 @@ mutable struct WeightedSimpleDiGraph{Ti<:Integer,Tv<:Real} <: Graphs.AbstractSim
     bweights::Vector{Vector{Tv}}
     ) where {Ti<:Integer,Tv<:Real}
 
-    Graphs.SimpleGraphs.throw_if_invalid_eltype(Ti)
+    SimpleGraphs.throw_if_invalid_eltype(Ti)
     return new{Ti,Tv}(ne,fadjlist,badjlist,fweights,bweights)
   end
 end
@@ -66,11 +66,11 @@ end
 
 # core AbstractSimpleGraph interface
 
-Graphs.edgetype(::WeightedSimpleDiGraph{Ti}) where {Ti} = Edge{Ti}
+Graphs.edgetype(::WeightedSimpleDiGraph{Ti}) where Ti = Edge{Ti}
 Graphs.is_directed(::Type{<:WeightedSimpleDiGraph}) = true
 
-Graphs.SimpleGraphs.badj(g::WeightedSimpleDiGraph) = g.badjlist
-Graphs.SimpleGraphs.badj(g::WeightedSimpleDiGraph,v::Integer) = g.badjlist[v]
+SimpleGraphs.badj(g::WeightedSimpleDiGraph) = g.badjlist
+SimpleGraphs.badj(g::WeightedSimpleDiGraph,v::Integer) = g.badjlist[v]
 
 function Base.copy(g::WeightedSimpleDiGraph{Ti,Tv}) where {Ti,Tv}
   WeightedSimpleDiGraph{Ti,Tv}(
@@ -93,7 +93,7 @@ function Base.:(==)(g::WeightedSimpleDiGraph,h::WeightedSimpleDiGraph)
   )
 end
 
-function Graphs.has_edge(g::WeightedSimpleDiGraph{Ti},e::Edge{Ti}) where {Ti}
+function Graphs.has_edge(g::WeightedSimpleDiGraph{Ti},e::Edge{Ti}) where Ti
   s,d = Ti.(Tuple(e))
   verts = vertices(g)
   (s in verts && d in verts) || return false
@@ -137,7 +137,7 @@ function Graphs.add_edge!(g::WeightedSimpleDiGraph{Ti,Tv},s::Integer,d::Integer,
   return add_edge!(g,Edge{Ti}(Ti(s),Ti(d)),Tv(fw),Tv(bw))
 end
 
-function Graphs.rem_edge!(g::WeightedSimpleDiGraph{Ti},e::Edge{Ti}) where {Ti}
+function Graphs.rem_edge!(g::WeightedSimpleDiGraph{Ti},e::Edge{Ti}) where Ti
   s,d = Ti.(Tuple(e))
   verts = vertices(g)
   (s in verts && d in verts) || return false
@@ -222,6 +222,60 @@ function Graphs.weights(g::WeightedSimpleDiGraph{Ti,Tv}) where {Ti,Tv}
   return sparse(I,J,V,n,n)
 end
 
+struct BipartiteGraph{Ta,Tb,A<:Graphs.AbstractSimpleGraph{Ta},B<:Graphs.AbstractSimpleGraph{Tb}} <: Graphs.AbstractSimpleGraph{Ti}
+  in_graph::A
+  out_graph::B
+end
+
+Graphs.edgetype(::BipartiteGraph{Ti}) where Ti = Edge{Ti}
+Graphs.is_directed(::Type{<:BipartiteGraph{Ta,Tb,A}}) where {Ta,Tb,A} = Graphs.is_directed(A)
+
+SimpleGraphs.badj(g::BipartiteGraph) = SimpleGraphs.badj(g.in_graph)
+SimpleGraphs.badj(g::BipartiteGraph,v::Integer) = SimpleGraphs.badj(g.in_graph,v)
+
+function Base.copy(g::BipartiteGraph)
+  BipartiteGraph(copy(g.in_graph),copy(g.out_graph))
+end
+
+function Base.:(==)(g::BipartiteGraph,h::BipartiteGraph)
+  g.in_graph == h.in_graph && g.out_graph == h.out_graph
+end
+
+function Graphs.has_edge(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
+  has_edge(g.in_graph,e)
+end
+
+function Graphs.add_edge!(g::BipartiteGraph{Ti},e::Edge{Ti},args...) where Ti
+  add_edge!(g.in_graph,e,args...)
+end
+
+function Graphs.add_edge!(g::BipartiteGraph,s::Integer,d::Integer,args...)
+  add_edge!(g.in_graph,s,d,args...)
+end
+
+function Graphs.rem_edge!(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
+  rem_edge!(g.in_graph,e)
+end
+
+
+function Graphs.add_vertex!(g::BipartiteGraph)
+  add_vertex!(g.in_graph)
+end
+
+function get_weight(g::BipartiteGraph,args...)
+  get_weight(g.in_graph,args...)
+end
+
+out_weights(g::BipartiteGraph,v::Integer) = out_weights(g.in_graph,v)
+in_weights(g::BipartiteGraph,v::Integer) = in_weights(g.in_graph,v)
+Graphs.weights(g::BipartiteGraph) = Graphs.weights(g.in_graph)
+
+"""
+    struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: Graphs.AbstractSimpleGraph{Ti}
+      graph::A
+      vertex_map::B
+    end
+"""
 struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: Graphs.AbstractSimpleGraph{Ti}
   graph::A
   vertex_map::B
@@ -238,11 +292,11 @@ function NystromSubgraph(g::AbstractGraph;kwargs...)
   NystromSubgraph(Random.default_rng(),g;kwargs...)
 end
 
-Graphs.edgetype(::NystromSubgraph{Ti}) where {Ti} = Edge{Ti}
+Graphs.edgetype(::NystromSubgraph{Ti}) where Ti = Edge{Ti}
 Graphs.is_directed(g::NystromSubgraph) = is_directed(g.graph)
 
-Graphs.SimpleGraphs.badj(g::NystromSubgraph) = SimpleGraphs.badj(g.graph)
-Graphs.SimpleGraphs.badj(g::NystromSubgraph,v::Integer) = SimpleGraphs.badj(g.graph,v)
+SimpleGraphs.badj(g::NystromSubgraph) = SimpleGraphs.badj(g.graph)
+SimpleGraphs.badj(g::NystromSubgraph,v::Integer) = SimpleGraphs.badj(g.graph,v)
 
 function Base.copy(g::NystromSubgraph)
   NystromSubgraph(copy(g.graph),copy(g.vertex_map))
@@ -252,23 +306,23 @@ function Base.:(==)(g::NystromSubgraph,h::NystromSubgraph)
   g.graph == h.graph && g.vertex_map == h.vertex_map
 end
 
-function Graphs.has_edge(g::NystromSubgraph{Ti},e::Edge{Ti}) where {Ti}
+function Graphs.has_edge(g::NystromSubgraph{Ti},e::Edge{Ti}) where Ti
   has_edge(g.graph,e)
 end
 
-function Graphs.add_edge!(g::NystromSubgraph{Ti},e::Edge{Ti},fw::Real,bw::Real=fw) where {Ti}
+function Graphs.add_edge!(g::NystromSubgraph{Ti},e::Edge{Ti},fw::Real,bw::Real=fw) where Ti
   add_edge!(g.graph,e,fw,bw)
 end
 
-function Graphs.add_edge!(g::NystromSubgraph{Ti},e::Edge{Ti}) where {Ti}
+function Graphs.add_edge!(g::NystromSubgraph{Ti},e::Edge{Ti}) where Ti
   add_edge!(g.graph,e)
 end
 
-function Graphs.add_edge!(g::NystromSubgraph{Ti},s::Integer,d::Integer,fw::Real,bw::Real=fw) where {Ti}
+function Graphs.add_edge!(g::NystromSubgraph{Ti},s::Integer,d::Integer,fw::Real,bw::Real=fw) where Ti
   add_edge!(g.graph,s,d,fw,bw)
 end
 
-function Graphs.rem_edge!(g::NystromSubgraph{Ti},e::Edge{Ti}) where {Ti}
+function Graphs.rem_edge!(g::NystromSubgraph{Ti},e::Edge{Ti}) where Ti
   rem_edge!(g.graph,e)
 end
 
@@ -287,6 +341,13 @@ function build_graph(coords::AbstractVector;kwargs...)
   tree = BallTree(data)
   g = WeightedSimpleDiGraph(length(coords))
   build_graph!(g,tree,coords;kwargs...)
+  return g
+end
+
+function build_bipartite_graph(in_coords::AbstractVector,out_coords::AbstractVector;kwargs...)
+  ing = build_graph(in_coords;kwargs...)
+  outg = build_graph(out_coords;kwargs...)
+  g = BipartiteGraph(ing,outg)
   return g
 end
 

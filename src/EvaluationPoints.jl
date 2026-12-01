@@ -146,16 +146,14 @@ function EvaluationPoints(V::SingleFieldFESpace)
   end
 end
 
-"""
-    get_cell_dof_points(celldofs::CellDof) -> CellPoint
+# graphs
 
-The nodes of the DoF basis of every cell, in the domain of `celldofs`. Unlike
-`get_cell_points(celldofs)`, it also handles the DoF bases Gridap wraps (e.g. the
-Piola-mapped, sign-corrected moment DoFs of Raviart-Thomas spaces).
-"""
-function get_cell_dof_points(celldofs::CellDof)
-  cell_nodes = lazy_map(_dof_nodes,get_data(celldofs))
-  CellPoint(cell_nodes,get_triangulation(celldofs),DomainStyle(celldofs))
+function build_graph(x::EvaluationPoints;kwargs...)
+  build_graph(get_points(x);kwargs...)
+end
+
+function build_graph(x::EvaluationPoints,y::EvaluationPoints;kwargs...)
+  build_bipartite_graph(get_points(x),get_points(y);kwargs...)
 end
 
 # convert to dataset
@@ -215,27 +213,14 @@ end
 
 # for feature bundles
 
+# it may be that the evaluated features have isbits or Point eltypes
 function dataset(a::AbstractArray{<:AbstractArray})
-  @notimplementedif !isbitstype(T)
-  D = length(a)
-  N = length(testitem(a))
-  data = zeros(TData,D,N,1)
-  @inbounds for d in 1:D
-    ad = a[d]
-    for i in 1:N
-      data[d,i,1] = ad[i]
-    end
-  end
-  return data
-end
-
-# it may be that the evaluated features have eltype Point with different dimension
-function dataset(a::AbstractArray{<:AbstractArray{<:Point}})
   N = length(testitem(a))
   offsets = zeros(Int16,1+length(a))
-  @inbounds for j in eachindex(a)
-    @check length(a[j]) == N "All bundle elements must share the same number of points"
-    offsets[j+1] = num_indep_components(eltype(a[j]))
+  @inbounds for (j,aj) in enumerate(a)
+    @check length(aj) == N "All bundle elements must share the same number of points"
+    T = eltype(aj)
+    offsets[j+1] = num_indep_components(T)
   end
   length_to_ptrs!(offsets)
   D = offsets[end]-1
@@ -243,57 +228,35 @@ function dataset(a::AbstractArray{<:AbstractArray{<:Point}})
   @inbounds for (j,aj) in enumerate(a)
     pini = offsets[j]
     pend = offsets[j+1]-1
-    for i in eachindex(aj)
-      aji = aj[i]
+    for (i,aji) in enumerate(aj)
       for (lp,p) in enumerate(pini:pend)
-        data[p,i,1] = aji.data[lp]
+        data[p,i,1] = _component(aji,lp)
       end
     end
   end
   return data
 end
 
-# it may be that the evaluated features have eltype Point with different dimension
-function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock}}) where T
-  @notimplementedif !isbitstype(T)
-  D = length(a)
+function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock}})
   N = length(testitem(a))
   K = param_length(testitem(testitem(a)))
-  data = zeros(TData,D,N,K)
-  @inbounds for (j,aj) in enumerate(a)
-    for aji in aj
-      for k in 1:K
-        data[j,i,k] = param_getindex(aji,k)
-      end
-    end
-  end
-  return data
-end
-
-function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock{<:Point}}})
-  N = length(testitem(testitem(a)))
   offsets = zeros(Int16,1+length(a))
-  @inbounds for i in eachindex(a)
-    @check length(a[i]) == N "All bundle elements must share the same number of points"
-    offsets[i+1] = num_indep_components(eltype(testitem(a[i])))
+  @inbounds for (j,aj) in enumerate(a)
+    @check length(aj) == N "All bundle elements must share the same number of points"
+    T = eltype(testitem(aj))
+    offsets[j+1] = num_indep_components(T)
   end
   length_to_ptrs!(offsets)
   D = offsets[end]-1
-  N = length(testitem(a))
-  K = param_length(testitem(testitem(a)))
   data = zeros(TData,D,N,K)
-  @inbounds for (i,ai) in enumerate(a)
-    pini = offsets[i]
-    pend = offsets[i+1]-1
-    for j in eachindex(ai)
-      # aij = ai[j]
-      # for (lp,p) in enumerate(pini:pend)
-      #   data[p,j,1] = aij.data[lp]
-      # end
+  @inbounds for (j,aj) in enumerate(a)
+    pini = offsets[j]
+    pend = offsets[j+1]-1
+    for (i,aji) in enumerate(aj)
       for k in 1:K
-        abik = param_getindex(abi,k)
-        for d in 1:D
-          data[o+d,i,k] = abik.data[d]
+        ajik = param_getindex(aji,k)
+        for (lp,p) in enumerate(pini:pend)
+          data[p,i,k] = _component(ajik,lp)
         end
       end
     end
@@ -302,6 +265,11 @@ function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock{<:Point}}})
 end
 
 # utils
+
+function get_cell_dof_points(celldofs::CellDof)
+  cell_nodes = lazy_map(_dof_nodes,get_data(celldofs))
+  CellPoint(cell_nodes,get_triangulation(celldofs),DomainStyle(celldofs))
+end
 
 _is_nodal(V::FESpace) = _is_nodal(get_fe_dof_basis(V))
 _is_nodal(b::CellDof) = _is_nodal(testitem(get_data(b)))
