@@ -52,7 +52,7 @@ end
 
 function discretise(a::RolloutData,x::EvaluationPoints)
   data = discretise(a.data,x)
-  data1,data2 = split_stages(a,data)
+  data1,data2 = split_stages(data,a)
   TwoStageBuckets(data1,data2,num_clusters(a))
 end
 
@@ -226,7 +226,7 @@ end
 # for feature bundles
 
 # it may be that the evaluated features have isbits or Point eltypes
-function dataset(a::AbstractArray{<:AbstractArray})
+function dataset(a::Tuple{Vararg{AbstractArray}})
   N = length(testitem(a))
   offsets = zeros(Int16,1+length(a))
   @inbounds for (j,aj) in enumerate(a)
@@ -249,7 +249,7 @@ function dataset(a::AbstractArray{<:AbstractArray})
   return data
 end
 
-function dataset(a::AbstractArray{<:AbstractArray{<:ParamBlock}})
+function dataset(a::Tuple{Vararg{AbstractArray{<:ParamBlock}}})
   N = length(testitem(a))
   K = param_length(testitem(testitem(a)))
   offsets = zeros(Int16,1+length(a))

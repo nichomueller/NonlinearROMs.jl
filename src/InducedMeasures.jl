@@ -38,33 +38,15 @@ function combine_message(::CompositeMP,src,dst,w)
 end
 
 function compute_weights(proj::NeuralProjection)
-  proj
+  @notimplemented
 end
 
-function compute_weights(space::FESpace,points::EvaluationPoints=EvaluationPoints(space))
-  proj = L2Projection(space,points)
-  compute_weights(proj)
+function compute_weights(proj::LinearProjection)
+  compute_weights(proj.space)
 end
 
-function compute_weights(graph::AbstractGraph)
-  deg = zeros(Int,nv(graph))
-  for d in get_dst_ids(f)
-    deg[d] += 1
-  end
-  @check maximum(deg) == nv(graph)
-  inv_deg = zeros(TData,nv(graph))
-  for (i,di) in enumerate(deg)
-    iszero(di) && continue
-    inv_deg[i] = TData(inv(di))
-  end
-  return reshape(inv_deg,1,nv(graph),1)
-end
-
-function compute_weights(graph::AbstractGraph)
-  w = get_edge_weights(graph)
-  wmax = maximum(w)
-  wmax > 0 && (w ./= wmax)
-  TData.(w)
+function compute_weights(space::FESpace)
+  assemble_operator(L2(),space)
 end
 
 struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
@@ -83,22 +65,25 @@ function GraphCache(graph::AbstractGraph)
   GraphCache(graph,src_ids,dst_ids,w)
 end
 
-function GraphCache(graph::BipartiteGraph)
-  src_edges = edges(graph.in_graph)
-  dst_edges = edges(graph.out_graph)
-  @check length(src_edges) == length(dst_edges)
-  src_ids,dst_ids = map(zip(src_edges,dst_edges)) do srce,dste
-    (src(srce),dst(dste))
-  end |> tuple_of_arrays
-  w = get_edge_weights(graph)
-  GraphCache(graph,src_ids,dst_ids,w)
-end
-
 num_vertices(cache::GraphCache) = nv(cache.graph)
 num_edges(cache::GraphCache) = ne(cache.graph)
 get_src_ids(cache::GraphCache) = cache.src_ids
 get_dst_ids(cache::GraphCache) = cache.dst_ids
 get_edge_weights(cache::GraphCache) = cache.weights
+
+function compute_weights(cache::GraphCache)
+  deg = zeros(Int,num_vertices(cache))
+  for d in get_dst_ids(cache)
+    deg[d] += 1
+  end
+  @check maximum(deg) == num_vertices(cache)
+  inv_deg = zeros(TData,num_vertices(cache))
+  for (i,di) in enumerate(deg)
+    iszero(di) && continue
+    inv_deg[i] = TData(inv(di))
+  end
+  return reshape(inv_deg,1,num_vertices(cache),1)
+end
 
 struct InducedMeasure{A<:MPRule,B,C}
   rule::A
@@ -111,8 +96,8 @@ function InducedMeasure(rule::MPRule,weights)
 end
 
 function InducedMeasure(rule::MPRule,graph::AbstractGraph)
-  weights = compute_weights(graph)
   metadata = GraphCache(graph)
+  weights = compute_weights(metadata)
   InducedMeasure(rule,weights,metadata)
 end
 

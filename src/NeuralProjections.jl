@@ -343,13 +343,15 @@ function ProjectionLoss(
   ProjectionLoss(loss_proj,neural_loss_proj,metadata)
 end
 
+const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
+
 function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
   proj_y = project(loss.loss_proj,y)
   proj_ŷ = project(loss.neural_loss_proj,ŷ)
   Lux.unsafe_apply_loss(MSELoss(),proj_ŷ,proj_y)
 end
 
-function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
+function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
   proj_y = project(loss.loss_proj,y)
   proj_ŷ = project(loss.neural_loss_proj,ŷ)
   proj_e = proj_ŷ .- proj_y

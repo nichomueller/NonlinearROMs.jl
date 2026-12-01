@@ -222,53 +222,53 @@ function Graphs.weights(g::WeightedSimpleDiGraph{Ti,Tv}) where {Ti,Tv}
   return sparse(I,J,V,n,n)
 end
 
-struct BipartiteGraph{Ta,Tb,A<:AbstractSimpleGraph{Ta},B<:AbstractSimpleGraph{Tb}} <: AbstractSimpleGraph{Ta}
-  in_graph::A
-  out_graph::B
-end
+# struct BipartiteGraph{Ta,Tb,A<:AbstractSimpleGraph{Ta},B<:AbstractSimpleGraph{Tb}} <: AbstractSimpleGraph{Ta}
+#   in_graph::A
+#   out_graph::B
+# end
 
-Graphs.edgetype(::BipartiteGraph{Ti}) where Ti = Edge{Ti}
-Graphs.is_directed(::Type{<:BipartiteGraph{Ta,Tb,A}}) where {Ta,Tb,A} = Graphs.is_directed(A)
+# Graphs.edgetype(::BipartiteGraph{Ti}) where Ti = Edge{Ti}
+# Graphs.is_directed(::Type{<:BipartiteGraph{Ta,Tb,A}}) where {Ta,Tb,A} = Graphs.is_directed(A)
 
-SimpleGraphs.badj(g::BipartiteGraph) = SimpleGraphs.badj(g.in_graph)
-SimpleGraphs.badj(g::BipartiteGraph,v::Integer) = SimpleGraphs.badj(g.in_graph,v)
+# SimpleGraphs.badj(g::BipartiteGraph) = SimpleGraphs.badj(g.in_graph)
+# SimpleGraphs.badj(g::BipartiteGraph,v::Integer) = SimpleGraphs.badj(g.in_graph,v)
 
-function Base.copy(g::BipartiteGraph)
-  BipartiteGraph(copy(g.in_graph),copy(g.out_graph))
-end
+# function Base.copy(g::BipartiteGraph)
+#   BipartiteGraph(copy(g.in_graph),copy(g.out_graph))
+# end
 
-function Base.:(==)(g::BipartiteGraph,h::BipartiteGraph)
-  g.in_graph == h.in_graph && g.out_graph == h.out_graph
-end
+# function Base.:(==)(g::BipartiteGraph,h::BipartiteGraph)
+#   g.in_graph == h.in_graph && g.out_graph == h.out_graph
+# end
 
-function Graphs.has_edge(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
-  has_edge(g.in_graph,e)
-end
+# function Graphs.has_edge(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
+#   has_edge(g.in_graph,e)
+# end
 
-function Graphs.add_edge!(g::BipartiteGraph{Ti},e::Edge{Ti},args...) where Ti
-  add_edge!(g.in_graph,e,args...)
-end
+# function Graphs.add_edge!(g::BipartiteGraph{Ti},e::Edge{Ti},args...) where Ti
+#   add_edge!(g.in_graph,e,args...)
+# end
 
-function Graphs.add_edge!(g::BipartiteGraph,s::Integer,d::Integer,args...)
-  add_edge!(g.in_graph,s,d,args...)
-end
+# function Graphs.add_edge!(g::BipartiteGraph,s::Integer,d::Integer,args...)
+#   add_edge!(g.in_graph,s,d,args...)
+# end
 
-function Graphs.rem_edge!(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
-  rem_edge!(g.in_graph,e)
-end
+# function Graphs.rem_edge!(g::BipartiteGraph{Ti},e::Edge{Ti}) where Ti
+#   rem_edge!(g.in_graph,e)
+# end
 
 
-function Graphs.add_vertex!(g::BipartiteGraph)
-  add_vertex!(g.in_graph)
-end
+# function Graphs.add_vertex!(g::BipartiteGraph)
+#   add_vertex!(g.in_graph)
+# end
 
-function get_weight(g::BipartiteGraph,args...)
-  get_weight(g.in_graph,args...)
-end
+# function get_weight(g::BipartiteGraph,args...)
+#   get_weight(g.in_graph,args...)
+# end
 
-out_weights(g::BipartiteGraph,v::Integer) = out_weights(g.in_graph,v)
-in_weights(g::BipartiteGraph,v::Integer) = in_weights(g.in_graph,v)
-Graphs.weights(g::BipartiteGraph) = Graphs.weights(g.in_graph)
+# out_weights(g::BipartiteGraph,v::Integer) = out_weights(g.in_graph,v)
+# in_weights(g::BipartiteGraph,v::Integer) = in_weights(g.in_graph,v)
+# Graphs.weights(g::BipartiteGraph) = Graphs.weights(g.in_graph)
 
 """
     struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: AbstractSimpleGraph{Ti}
@@ -345,9 +345,10 @@ function build_graph(coords::AbstractVector;kwargs...)
 end
 
 function build_bipartite_graph(in_coords::AbstractVector,out_coords::AbstractVector;kwargs...)
-  ing = build_graph(in_coords;kwargs...)
-  outg = build_graph(out_coords;kwargs...)
-  g = BipartiteGraph(ing,outg)
+  out_data = map(x -> SVector(Tuple(x)),out_coords)
+  out_tree = BallTree(out_data)
+  g = WeightedSimpleDiGraph(length(in_coords))
+  build_graph!(g,out_tree,in_coords;kwargs...)
   return g
 end
 
@@ -370,4 +371,22 @@ function build_graph!(
     end
   end
   g
+end
+
+function build_bipartite_graph(in_coords::AbstractVector,out_coords::AbstractVector;radius=1.0,scale=10)
+  out_data = map(x -> SVector(Tuple(x)),out_coords)
+  out_tree = BallTree(out_data)
+  rtol = _radius_tol(radius,out_coords;scale)
+  I = Int[]
+  J = Int[]
+  W = TData[]
+  for (i,coord) in enumerate(in_coords)
+    q = SVector(Tuple(coord))
+    for j in inrange(out_tree,q,rtol)
+      push!(I,i)
+      push!(J,j)
+      push!(W,norm(coord-out_coords[j]))
+    end
+  end
+  I,J,W 
 end

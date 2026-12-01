@@ -3,25 +3,27 @@
 Findings below are from actually compiling/running the code (not just reading
 it), unless noted otherwise.
 
-## 1) `split_stages`/`RolloutData` via `discretise` — no, it errors
+## 1) `split_stages`/`RolloutData` via `discretise` — FIXED
 
-Two independent bugs block this path entirely:
+Two independent bugs blocked this path entirely; both are now fixed.
 
-- `EvaluationPoints.jl:55` calls `split_stages(a,data)` — `RolloutData`
+- `EvaluationPoints.jl:55` called `split_stages(a,data)` — `RolloutData`
   first, data second. Both defined methods (`DataInterface.jl:91` and
   `:106`) take `(data::AbstractData/AbstractVector,a::RolloutData)` — data
   first. Plain argument-order swap, guaranteed `MethodError`.
+  **Fixed** (by the user): now reads `split_stages(data,a)`.
 - Even before that, if `a.data` is a `FeatureBundle`, `EvaluationPoints.jl:54`'s
   `discretise(a.data,x)` dispatches to the generic
   `discretise(a,x) = dataset(interp(a,x))`, and `interp(::FeatureBundle,x)`
-  (`EvaluationPoints.jl:91`/`:135`) does `map(f->interp(f,x), b.bundle)` where
+  (`EvaluationPoints.jl:91`/`:135`) did `map(f->interp(f,x), b.bundle)` where
   `b.bundle::NTuple`. `map` over a `Tuple` returns a `Tuple`, and every
   `dataset` method is declared on `AbstractArray`. `Tuple <: AbstractArray`
-  is `false` (checked directly), so `dataset` has no applicable method either.
-
-Fix for the first bug is a one-line argument swap at `EvaluationPoints.jl:55`.
-The second needs `interp(::FeatureBundle,...)` to produce a `Vector`, not a
-bare tuple.
+  is `false` (checked directly), so `dataset` had no applicable method either.
+  **Fixed** (here): wrapped both occurrences in `collect(...)`, so
+  `interp(::FeatureBundle,...)` now returns a `Vector{<:AbstractArray}`.
+  Checked directly: `collect(map(...))` on a tuple of arrays gives a
+  `Vector{Vector{...}}`, which `isa AbstractArray{<:AbstractArray}` — `true`,
+  vs `false` for the bare tuple.
 
 ## 2) Does `BipartiteGraph` do what was suggested — no, not yet
 
