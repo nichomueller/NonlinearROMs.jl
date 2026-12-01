@@ -105,13 +105,13 @@ output_space = OutputSpace(uhμ_train)
 #
 # Unlike the Poisson tutorial's scalar, order-1 space, Taylor-Hood has more than
 # one dof per point (velocity has 2 components), and the two fields live on
-# different point sets (§2). [`EnergyLoss`](@ref) handles this by assembling one
+# different point sets (§2). [`ProjectionLoss`](@ref) handles this by assembling one
 # norm per field, `H1()` for the velocity and `L2()` for the pressure, each on its
 # own points, extending it by zero to the union of every field's points, and
 # stacking the results block-diagonally, one block per channel.
 
 fspace = FunctionSpace(test)
-loss = EnergyLoss(BlockNorm((H1(),L2())),fspace)
+loss = ProjectionLoss(BlockNorm((H1(),L2())),fspace)
 
 # ## 4. Test 1 & 2 -- same two `InducedMeasure`s as the Poisson tutorial
 #

@@ -175,15 +175,15 @@ output_space = OutputSpace(uhμ_train)
 
 # ## 8. The training loss: an energy norm
 #
-# [`EnergyLoss`](@ref) wraps the Gram matrix `X` of one of `GridapROMs`' norms
+# [`ProjectionLoss`](@ref) wraps the Gram matrix `X` of one of `GridapROMs`' norms
 # (`ℓ2()`, `L2()`, `H1()`), assembled on `fspace`'s own `(D,N,K)` point layout
 # (one representative dof per point) rather than on the raw FE dof numbering,
 # and trains on the MSE between `Xŷ` and `Xy` rather than a plain pointwise MSE.
 # For this scalar, order-1 field the two numberings coincide one-to-one, so
-# `EnergyLoss(H1(),fspace)` is simply the ``H^1`` (mass + stiffness) form.
+# `ProjectionLoss(H1(),fspace)` is simply the ``H^1`` (mass + stiffness) form.
 
 fspace = FunctionSpace(test)
-loss = EnergyLoss(H1(),fspace)
+loss = ProjectionLoss(H1(),fspace)
 
 # ## 9. Test 1 -- a Kernel Neural Operator discretised on the FE mesh
 #

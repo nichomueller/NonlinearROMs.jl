@@ -23,7 +23,7 @@ to this one.
 """
 function kv(k,v,meas)
   v′ = permutedims(v,(1,3,2))
-  v′_src = NNlib.gather(v′,get_src_ids(meas))
+  v′_src = gather(v′,get_src_ids(meas))
   v_src = permutedims(v′_src,(1,3,2))
   _kv(k,v_src)
 end
@@ -164,7 +164,7 @@ function _apply_kernel(
   xk′,next_carrier = _get_edge_input_last(l,carrier,fd,v,mst)
   k′,st = evaluate(l.kernel,xk′,ps,st)
   v′ = permutedims(v,(1,3,2))
-  v′_src = NNlib.gather(v′,mst.src_ids)
+  v′_src = gather(v′,mst.src_ids)
   y′ = _kv(k′,v′_src)
   z′ = _integration_last(y′,l.measure,mst)
   z = permutedims(z′,(1,3,2))
@@ -349,9 +349,7 @@ function (l::KernelNeuralLayer)((carrier,v),ps,st)
   return (next_carrier,y),(kernel=kst,measure=st.measure)
 end
 
-# swapping the discretisation (e.g. to evaluate on a new mesh), keeping the
-# trained network: callers must also refresh `st.measure` via `replace_measure_state`
-# (see `replace_space`)
+# evaluation on a new mesh
 
 replace_measure(l::AbstractLuxLayer,meas::InducedMeasure) = l
 
@@ -364,30 +362,15 @@ function replace_measure(l::KernelNeuralLayer,meas::InducedMeasure)
 end
 
 function replace_measure(k::IntegralKernel,meas::InducedMeasure)
-  _check_measure(k.measure,meas)
   IntegralKernel(k.kernel,meas,k.formatter,k.coord_dims)
 end
 
 function replace_measure(k::AttentionKernel,meas::InducedMeasure)
-  _check_measure(k.measure,meas)
   AttentionKernel(k.score,k.value,meas,k.formatter)
 end
 
 function replace_measure(k::MultipleAttentionKernel,meas::InducedMeasure)
-  _check_measure(k.measure,meas)
   MultipleAttentionKernel(k.scores,k.values,k.aggregation,meas,k.formatter)
-end
-
-_get_message_rule(::AbstractLuxLayer) = nothing
-_get_message_rule(l::KernelNeuralLayer) = _get_message_rule(l.kernel)
-_get_message_rule(k::Union{IntegralKernel,AttentionKernel,MultipleAttentionKernel}) = get_message_rule(k.measure)
-
-function _get_message_rule(c::Lux.Chain)
-  for l in c.layers
-    r = _get_message_rule(l)
-    !isnothing(r) && return r
-  end
-  return nothing
 end
 
 replace_measure_state(::AbstractLuxLayer,st) = st
@@ -399,17 +382,6 @@ end
 function replace_measure_state(l::KernelNeuralLayer,st::NamedTuple)
   (kernel=st.kernel,measure=_kernel_measure_state(l.kernel))
 end
-
-function _check_measure(old::InducedMeasure,new::InducedMeasure)
-  kold,knew = _space_kind(get_space(old)),_space_kind(get_space(new))
-  msg = "The new measure must be of the same kind as the trained one: got $knew, trained on $kold"
-  @check kold == knew msg
-end
-
-# a MultipleSpaces is of the kind of its local spaces, so that e.g. a model trained on
-# several graphs can be evaluated on a single new one
-_space_kind(f::DiscreteSpace) = nameof(typeof(f))
-_space_kind(f::MultipleSpaces) = _space_kind(first(f.lspaces))
 
 # utils
 

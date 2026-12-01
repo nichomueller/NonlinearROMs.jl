@@ -45,7 +45,7 @@ x = get_coords(V)
 inputs(μ) = InputSpace(x,FeatureBundle((κμ(μ),)))   # coordinates and coefficient
 fspace = FunctionSpace(V)
 nmodel = KernelNeuralModel(fspace;hidden_layers=(64,64))
-solver = NeuralSolver(nmodel;epochs=1000,loss=EnergyLoss(H1(),fspace))
+solver = NeuralSolver(nmodel;epochs=1000,loss=ProjectionLoss(H1(),fspace))
 op = neural_operator(solver,inputs(μ_train),OutputSpace(uh_train))  # offline phase
 
 μ = realisation(pspace;nparams=10)

@@ -4,7 +4,7 @@
 # [Poisson tutorial](@ref "Tutorial: a Neural Operator surrogate for a parametric Poisson problem")
 # to a **transient** problem, and assumes you have read it: parameter spaces,
 # `ParamFunction`s, `InputSpace`/`OutputSpace`, `KernelNeuralModel` and
-# `EnergyLoss` are used exactly as there. What is new here is time. Instead of
+# `ProjectionLoss` are used exactly as there. What is new here is time. Instead of
 # learning ``\mu\mapsto u_h(\mu)`` at once, the network learns how to advance
 # the solution in time, and is then rolled out autoregressively from the initial
 # condition. The training strategy follows Brandstetter et al., *Message Passing
@@ -153,7 +153,7 @@ output_space = OutputSpace(RolloutData(uhμ_train,times,2))
 
 fspace = FunctionSpace(test)
 fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-solver = RolloutNeuralSolver(fmodel;epochs=200,loss=EnergyLoss(H1(),fspace),print_every=50)
+solver = RolloutNeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
 op = neural_operator(solver,input_space(μ_train),output_space)
 
 # ## 5. Rollout from the initial condition

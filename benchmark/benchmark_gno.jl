@@ -83,8 +83,8 @@ println("\n4b. Kernel-state product _kv (Channel-Wise $D_hid per edge):")
 b_kv_cw = @benchmark _kv($edge_msgs,$edge_msgs)
 display(b_kv_cw)
 
-println("\n4c. EnergyLoss(H1(), fspace) evaluation (N=$N, K=$K):")
-h1_loss_bench = EnergyLoss(H1(),fspace)
+println("\n4c. ProjectionLoss(H1(), fspace) evaluation (N=$N, K=$K):")
+h1_loss_bench = ProjectionLoss(H1(),fspace)
 b_eloss = @benchmark $h1_loss_bench($pred_dummy,$dummy_out)
 display(b_eloss)
 
@@ -220,7 +220,7 @@ bnd_mask = [min(p[1],1.0 - p[1],p[2],1.0 - p[2]) <= 1.5 * h_d_size for p in x_d]
 int_mask = .!bnd_mask
 
 fspace_d = FunctionSpace(V_d)
-h1_loss_d = EnergyLoss(H1(),fspace_d)
+h1_loss_d = ProjectionLoss(H1(),fspace_d)
 
 # Tuple fields: (label, radius, rule, hidden_layers, epochs, lr_max, loss_fn, weight_decay)
 configs_d = [

@@ -16,7 +16,7 @@ the number of kernel layers.
 - **Data:** 50 training parameters and one test parameter that is not used in
   training.
 - **Operators**, all [`KernelNeuralModel`](@ref)s with `tanh` activations,
-  trained on the ``H^1`` [`EnergyLoss`](@ref):
+  trained on the ``H^1`` [`ProjectionLoss`](@ref):
   - **FE measure:** the integral kernel discretised by FE quadrature on the
     mesh ([`FunctionSpace`](@ref));
   - **GNO:** the integral kernel discretised on a radius graph with radius

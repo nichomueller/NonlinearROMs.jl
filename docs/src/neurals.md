@@ -63,13 +63,13 @@ The resulting statistics are stored in the trained [`NeuralOperator`](@ref).
 
 [`NeuralSolver`](@ref) bundles the model with the loss, the optimiser, the
 learning-rate schedule and the number of epochs. The default loss is the MSE.
-[`EnergyLoss`](@ref) instead measures the error in one of `GridapROMs`' norms
+[`ProjectionLoss`](@ref) instead measures the error in one of `GridapROMs`' norms
 (`ℓ2()`, `L2()`, `H1()`, or a `BlockNorm` for multi-field problems).
 
 - [`neural_operator`](@ref) runs the offline phase: it fetches and normalises
   the data, then trains the network. It returns a [`NeuralOperator`](@ref).
 - `solve(solver,op,input_space)` runs the online phase.
-- [`replace_space`](@ref) evaluates a trained kernel operator on a new point
+- [`replace_measure`](@ref) evaluates a trained kernel operator on a new point
   set or mesh.
 
 ## Transient problems: rollout

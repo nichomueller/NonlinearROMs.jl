@@ -114,7 +114,7 @@ end
     end
 
 No precomputed/cached scatter structure needed (see `scatter_data` in
-`GraphsInterface.jl`): it's built on `NNlib.scatter`, which doesn't need to stay off
+`GraphsInterface.jl`): it's built on `scatter`, which doesn't need to stay off
 an active Reactant/Enzyme trace's call stack the way the old `setindex!`-based dense
 incidence matrix did, so there's nothing left to precompute here at construction time.
 """

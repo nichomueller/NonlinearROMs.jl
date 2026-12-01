@@ -183,7 +183,7 @@ MLIR symbol-naming budget.
 
 Each edge's output column is the source node's features stacked on top of the
 destination node's (channel axis doubles, `2*size(vals,1)`), not a separate output
-column per endpoint (`NNlib.gather`, unlike `scatter`, never accumulates, so there's
+column per endpoint (`gather`, unlike `scatter`, never accumulates, so there's
 no `op`/`dstsize` to combine src/dst into one pass -- two separate gathers are needed,
 one per endpoint, then `vcat`'d along the channel axis).
 """
@@ -196,8 +196,8 @@ function gather_data(vals::AbstractData,meas::InducedMeasure)
   rule = get_message_rule(meas)
 
   v′ = permutedims(vals,(1,3,2))
-  src′ = NNlib.gather(v′,ids_src)
-  dst′ = NNlib.gather(v′,ids_dst)
+  src′ = gather(v′,ids_src)
+  dst′ = gather(v′,ids_dst)
   out′ = combine_message(rule,src′,dst′;edge_weights)
   permutedims(out′,(1,3,2))
 end
@@ -214,14 +214,14 @@ fixed `1/degree` weight, or `α .* vals` for a learned, data-dependent one.
 
 Unlike `gather_data`, this genuinely needs to accumulate (several edges can share a
 destination vertex), so a plain vectorised `getindex`-style gather doesn't suffice --
-`NNlib.scatter(+,...)` is used instead (the same primitive `GNNGraphs.jl` builds its
+`scatter(+,...)` is used instead (the same primitive `GNNGraphs.jl` builds its
 own message passing on), rather than either a per-edge loop (gets unrolled into one
 set of MLIR ops per edge under a Reactant/Enzyme trace -- fine at boh.jl's ~200 edges,
 but a multi-field graph, e.g. Stokes' combined velocity+pressure point cloud, can have
 tens of thousands, enough to exhaust Reactant's internal MLIR symbol-naming budget) or
 the previous dense `(nv,ne)` incidence-matrix matmul (whose own construction was a
 `setindex!`-based loop with the same problem, needing a separate precomputed-and-cached
-path to stay off the traced call stack entirely). `NNlib.scatter`'s own edge axis is
+path to stay off the traced call stack entirely). `scatter`'s own edge axis is
 the array's *last* dimension, not `vals`'s second (see `AbstractData`'s
 `(D,N,K)` layout), hence the `permutedims` wrapping either side of the call.
 """
@@ -230,7 +230,7 @@ function scatter_data(vals::AbstractData,meas::InducedMeasure)
   ids_dst = get_dst_ids(meas)
   d,_,k = size(vals)
   v′ = permutedims(vals,(1,3,2))
-  out′ = NNlib.scatter(+,v′,ids_dst;dstsize=(d,k,num_vertices(meas)))
+  out′ = scatter(+,v′,ids_dst;dstsize=(d,k,num_vertices(meas)))
   permutedims(out′,(1,3,2))
 end
 
@@ -241,7 +241,7 @@ Normalizes `scores` (one per edge) into attention weights: a numerically-stable
 softmax over the scores of every edge sharing the same destination vertex (a
 per-vertex group, not a single global softmax over all edges).
 
-Same `NNlib.scatter` approach as `scatter_data`, applied to the two group
+Same `scatter` approach as `scatter_data`, applied to the two group
 reductions a segmented softmax needs (max-per-group, then sum-per-group of the
 shifted exponentials) instead of three sequential per-edge scalar loops, for the
 same Reactant/MLIR-scaling reason. `scores`/`dsts` are already 1-D (one entry per
@@ -251,9 +251,9 @@ edge, no channel/sample axes), so no `permutedims` wrapping is needed here, unli
 function attention(scores::AbstractVector{T},meas::InducedMeasure) where T
   @check length(scores) == num_edges(meas) "The number of scores must match the number of graph edges"
   ids_dst = get_dst_ids(meas)
-  maxs = NNlib.scatter(max,scores,ids_dst;dstsize=(num_vertices(meas),),init=typemin(T))
+  maxs = scatter(max,scores,ids_dst;dstsize=(num_vertices(meas),),init=typemin(T))
   α = exp.(scores .- maxs[ids_dst])
-  sums = NNlib.scatter(+,α,ids_dst;dstsize=(num_vertices(meas),))
+  sums = scatter(+,α,ids_dst;dstsize=(num_vertices(meas),))
   α ./= sums[ids_dst]
   return α
 end

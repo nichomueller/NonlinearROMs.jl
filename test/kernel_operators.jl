@@ -54,28 +54,28 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     Mu = stack(k -> M * u_rand[1,:,k],1:K;dims=2)
     @test fe_int ≈ reshape(Mu,1,N,K)
 
-    for loss_fn in (EnergyLoss(ℓ2(),fspace),EnergyLoss(L2(),fspace),EnergyLoss(H1(),fspace))
+    for loss_fn in (ProjectionLoss(ℓ2(),fspace),ProjectionLoss(L2(),fspace),ProjectionLoss(H1(),fspace))
       @test loss_fn(u_rand,u_rand) ≈ 0.0f0 atol=1e-6
       @test loss_fn(u_rand,zeros(TData,1,N,K)) > 0.0f0
     end
 
-    # EnergyLoss must match the sample-averaged squared Gram norm (1/K) Σ_k e_k' X e_k
+    # ProjectionLoss must match the sample-averaged squared Gram norm (1/K) Σ_k e_k' X e_k
     u_zero = zeros(TData,1,N,K)
     X_l2 = assemble_norm(L2(),fspace)
     X_h1 = assemble_norm(H1(),fspace)
     expected_l2 = mean(dot(u_rand[1,:,k],X_l2 * u_rand[1,:,k]) for k in 1:K)
     expected_h1 = mean(dot(u_rand[1,:,k],X_h1 * u_rand[1,:,k]) for k in 1:K)
-    @test isapprox(EnergyLoss(L2(),fspace)(u_rand,u_zero),expected_l2;rtol=1e-4)
-    @test isapprox(EnergyLoss(H1(),fspace)(u_rand,u_zero),expected_h1;rtol=1e-4)
+    @test isapprox(ProjectionLoss(L2(),fspace)(u_rand,u_zero),expected_l2;rtol=1e-4)
+    @test isapprox(ProjectionLoss(H1(),fspace)(u_rand,u_zero),expected_h1;rtol=1e-4)
 
-    # EnergyLoss converts Float64 sparse Gram matrices to TData without type promotion
-    loss_f64 = EnergyLoss(Float64.(X_h1))
+    # ProjectionLoss converts Float64 sparse Gram matrices to TData without type promotion
+    loss_f64 = ProjectionLoss(Float64.(X_h1))
     val_f64 = loss_f64(u_rand,u_zero)
     @test val_f64 isa TData
     @test isapprox(val_f64,expected_h1;rtol=1e-4)
 
-    # EnergyLoss accepts dense matrices by converting them to sparse format
-    loss_dense = EnergyLoss(Matrix(X_h1))
+    # ProjectionLoss accepts dense matrices by converting them to sparse format
+    loss_dense = ProjectionLoss(Matrix(X_h1))
     val_dense = loss_dense(u_rand,u_zero)
     @test val_dense isa TData
     @test isapprox(val_dense,expected_h1;rtol=1e-4)
@@ -322,10 +322,10 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
       @test all(isfinite,pred_var)
     end
 
-    # FunctionSpace + EnergyLoss(H1(),fspace) + to_element round-trip
+    # FunctionSpace + ProjectionLoss(H1(),fspace) + to_element round-trip
     uh_test = solve(fesolver,feop,μ_test)
     fspace = FunctionSpace(test_space)
-    h1_loss = EnergyLoss(H1(),fspace)
+    h1_loss = ProjectionLoss(H1(),fspace)
     fno = KernelNeuralModel(fspace;hidden_layers=(8,8),activation=tanh)
     fsolver = NeuralSolver(fno;epochs=15,batch_size=0,loss=h1_loss,verbose=false)
 
@@ -338,13 +338,13 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     @test size(get_all_data(get_free_dof_values(pred_uh))) == size(get_all_data(get_free_dof_values(uh_test)))
   end
 
-  @testset "MultipleMeasure, replace_space & Module Exports" begin
+  @testset "MultipleMeasure, replace_measure & Module Exports" begin
     # Verify all exported symbols actually exist in NonlinearROMs
     for sym in names(NonlinearROMs)
       @test isdefined(NonlinearROMs,sym)
     end
 
-    # 1. Multi-field MultipleMeasure (Taylor-Hood Q2/Q1) + BlockNorm EnergyLoss
+    # 1. Multi-field MultipleMeasure (Taylor-Hood Q2/Q1) + BlockNorm ProjectionLoss
     pdomain = (1.0,4.0)
     pspace_mf = ParamSpace(pdomain)
     fesolver = LinearFESolver(LUSolver())
@@ -391,8 +391,8 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     @test size(int_mf) == (2 * 4 + 1,N_mf,2)
     @test all(isfinite,int_mf)
 
-    # Multi-field BlockNorm EnergyLoss
-    blk_loss = EnergyLoss(BlockNorm((H1(),L2())),fspace_mf)
+    # Multi-field BlockNorm ProjectionLoss
+    blk_loss = ProjectionLoss(BlockNorm((H1(),L2())),fspace_mf)
     u_mf_rand = rand(TData,3,N_mf,2)
     u_mf_zero = zeros(TData,3,N_mf,2)
     @test blk_loss(u_mf_rand,u_mf_rand) ≈ 0.0f0 atol=1e-6
@@ -427,7 +427,7 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     @test size(fpred_mf) == (3,N_mf,3)
     @test all(isfinite,fpred_mf)
 
-    # 2. Multi-PDE MultipleMeasure + replace_space onto a single new mesh
+    # 2. Multi-PDE MultipleMeasure + replace_measure onto a single new mesh
     reffe_s = ReferenceFE(lagrangian,Float64,1)
     g_s(μ) = x -> 0.0
     g_sμ(μ) = parameterise(g_s,μ)
@@ -459,12 +459,12 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     @test all(isfinite,pred_mpde)
 
     # Transfer multi-PDE trained operator onto a single-PDE graph space
-    op_single = replace_space(op_mpde,GraphInducedSpace(V2;radius=0.45))
+    op_single = replace_measure(op_mpde,GraphInducedSpace(V2;radius=0.45))
     pred_single = solve(slv_mpde,op_single,in2)
     @test size(pred_single) == (1,length(get_coords(V2)),3)
     @test all(isfinite,pred_single)
 
-    # 3. replace_space across meshes and MPRule preservation
+    # 3. replace_measure across meshes and MPRule preservation
     model_c = CartesianDiscreteModel((0,1,0,1),(5,5))
     model_f = CartesianDiscreteModel((0,1,0,1),(8,8))
     reffe = ReferenceFE(lagrangian,Float64,1)
@@ -484,18 +484,18 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     out_c = OutputSpace(Vc,rand(TData,1,length(get_coords(Vc)),4))
 
     op_c = neural_operator(solver,in_c,out_c)
-    op_f = replace_space(op_c,gspace_f)
+    op_f = replace_measure(op_c,gspace_f)
     pred_f = solve(solver,op_f,InputSpace(Vf,fb))
     @test size(pred_f) == (1,length(get_coords(Vf)),4)
     @test all(isfinite,pred_f)
 
-    # replace_space preserves all message passing rules and remains runnable on the new mesh
+    # replace_measure preserves all message passing rules and remains runnable on the new mesh
     for rule in (DifferenceMP(),PlainMP(),CompositeMP(),AnchoredMP())
       meas_r = InducedMeasure(gspace_c;message_rule=rule)
       gno_r = KernelNeuralModel(IntegralStyle(meas_r);hidden_layers=(8,8),activation=tanh)
       slv_r = NeuralSolver(gno_r;epochs=2,verbose=false)
       op_r = neural_operator(slv_r,in_c,out_c)
-      op_r_f = replace_space(op_r,gspace_f)
+      op_r_f = replace_measure(op_r,gspace_f)
       @test get_message_rule(op_r_f.chain.layers.layer_2.kernel.measure) isa typeof(rule)
       pred_r_f = solve(slv_r,op_r_f,InputSpace(Vf,fb))
       @test size(pred_r_f) == (1,length(get_coords(Vf)),4)

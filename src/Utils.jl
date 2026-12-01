@@ -417,7 +417,7 @@ end
 Recipe for a [`Normalisation`](@ref): which [`ScoreStyle`](@ref) to apply to the
 coordinates, the features and the output values, and whether to normalise at all.
 Not to be confused with `GridapROMs.NormStyle`, the supertype of the `ℓ2`/`L2`/`H1`
-norms used by [`EnergyLoss`](@ref).
+norms used by [`ProjectionLoss`](@ref).
 """
 struct NormStyle{A<:NamedTuple,B<:ScoreStyle}
   input_style::A
@@ -462,62 +462,6 @@ for f in (:normalise!,:denormalise!)
     function $f(outputs::Union{AbstractData,TwoStageBuckets},stats::Normalisation)
       $f(outputs,stats.output_score)
     end
-  end
-end
-
-# losses
-
-assemble_norm(args...) = @abstractmethod
-
-"""
-    struct EnergyLoss{A<:AbstractMatrix,B<:AbstractVector,C<:AbstractVector} <: Lux.AbstractLossFunction
-      X::A
-      rows::B
-      cols::B
-      vals::C
-    end
-
-    EnergyLoss(op::AssembleOperator,f)
-
-Sample-averaged squared energy norm `(1/K) Σ_k (ŷ_k - y_k)' X (ŷ_k - y_k)`,
-with `X` the Gram matrix of the `GridapROMs` norm `op` (`ℓ2()`, `L2()`, `H1()`,
-...) on `f`'s point layout (see [`assemble_norm`](@ref)). `X` is either `(N,N)`,
-shared by every channel, or `(D*N,D*N)`, block-diagonal with one block per
-channel (the multi-field case). The sparse triplets `(rows,cols,vals)` are
-precomputed at construction time (and moved to `XDEV` during training) to avoid
-calling `findnz` at every training step.
-"""
-struct EnergyLoss{A<:AbstractMatrix,B<:AbstractVector,C<:AbstractVector} <: Lux.AbstractLossFunction
-  X::A
-  rows::B
-  cols::B
-  vals::C
-end
-
-function EnergyLoss(X::AbstractSparseMatrix)
-  rows,cols,vals = findnz(X)
-  vals_t = eltype(vals) === TData ? vals : TData.(vals)
-  EnergyLoss(X,rows,cols,vals_t)
-end
-
-EnergyLoss(X::AbstractMatrix) = EnergyLoss(sparse(X))
-EnergyLoss(op::AssembleOperator,f) = EnergyLoss(assemble_norm(op,f))
-
-function Lux.unsafe_apply_loss(loss::EnergyLoss,ŷ,y)
-  e = ŷ .- y
-  D,N,K = size(e)
-  w = reshape(loss.vals,1,1,length(loss.vals))
-  if size(loss.X,1) == N
-    e_p = permutedims(e,(1,3,2))
-    gathered = NNlib.gather(e_p,loss.cols)
-    Xe_p = NNlib.scatter(+,gathered .* w,loss.rows;dstsize=(D,K,N))
-    return sum(e_p .* Xe_p) / TData(K)
-  else
-    @check size(loss.X,1) == D * N "Norm matrix of size $(size(loss.X)) incompatible with data of size $(size(e))"
-    e_p = reshape(permutedims(e,(3,2,1)),1,K,N * D)
-    gathered = NNlib.gather(e_p,loss.cols)
-    Xe_p = NNlib.scatter(+,gathered .* w,loss.rows;dstsize=(1,K,N * D))
-    return sum(e_p .* Xe_p) / TData(K)
   end
 end
 

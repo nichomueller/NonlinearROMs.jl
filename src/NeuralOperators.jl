@@ -184,7 +184,7 @@ function NeuralOperator(train_state::Lux.Training.TrainState,args...)
 end
 
 """
-    replace_space(op::NeuralOperator,space::DiscreteSpace) -> NeuralOperator
+    replace_measure(op::NeuralOperator,space::DiscreteSpace) -> NeuralOperator
 
 Returns `op` with every kernel's measure rebuilt on `space`, keeping the trained
 parameters, states and normalisation: this is how a kernel operator trained on
@@ -193,9 +193,7 @@ the training one (graph-induced for a model trained on graphs, also when the
 training space is a [`MultipleSpaces`](@ref) of graphs, e.g. a moving geometry), and
 the inputs must then live on `get_coords(space)`.
 """
-function replace_space(op::NeuralOperator,space::DiscreteSpace)
-  rule = _get_message_rule(op.chain)
-  meas = isnothing(rule) ? InducedMeasure(space) : InducedMeasure(space;message_rule=rule)
+function replace_measure(op::NeuralOperator,meas::InducedMeasure)
   chain = replace_measure(op.chain,meas)
   states = replace_measure_state(chain,op.states)
   NeuralOperator(chain,op.parameters,states,op.stats)

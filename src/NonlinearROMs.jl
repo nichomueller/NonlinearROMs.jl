@@ -17,7 +17,7 @@ Neural-operator surrogates for parameterised PDEs, built on
 
 - **Training** — [`NeuralSolver`](@ref)/[`neural_operator`](@ref) train through
   a Lux/Reactant/Enzyme pipeline, with configurable normalisation and
-  [`EnergyLoss`](@ref)es in the norms of the FE space;
+  [`ProjectionLoss`](@ref)es in the norms of the FE space;
   [`RolloutNeuralSolver`](@ref) trains autoregressive operators for transient
   problems ([`RolloutData`](@ref)).
 """
@@ -72,16 +72,18 @@ import Gridap.ReferenceFEs: PointValue
 import GridapROMs.ParamODEs: TransientParamFESolution
 import GridapROMs.RBSteady: Projection,project
 import Lux: AbstractLuxLayer
+import NNlib: gather,scatter
 import Random: AbstractRNG
 import SparseArrays: AbstractSparseMatrix
 import StaticArrays: MVector,SVector
+import UnPack: @unpack
 
 export TrainingLog
 export ZScore
 export MScoreStyle
 export RScoreStyle
 export ZScoreStyle
-export EnergyLoss
+export ProjectionLoss
 export visualise
 export normalise!
 export denormalise!
@@ -94,6 +96,7 @@ export Optimiser
 include("LRSchedulers.jl")
 
 export FeatureBundle
+export RolloutData
 export DataFormatter
 export SpatialKernelFormatter
 export FeatureKernelFormatter
@@ -165,13 +168,8 @@ export NeuralSolver
 export RolloutNeuralSolver
 export NeuralOperator
 export neural_operator
-export replace_space
+export replace_measure
 include("NeuralOperators.jl")
-
-export RolloutData
-export rollout_data
-export rollout
-include("Rollout.jl")
 
 export train
 export resolve_batch_size

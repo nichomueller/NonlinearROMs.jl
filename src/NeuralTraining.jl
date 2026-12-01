@@ -103,8 +103,8 @@ end
 
 _to_device_loss(loss) = loss
 
-function _to_device_loss(loss::EnergyLoss)
-  EnergyLoss(loss.X,loss.rows |> XDEV,loss.cols |> XDEV,loss.vals |> XDEV)
+function _to_device_loss(loss::ProjectionLoss)
+  ProjectionLoss(loss.X,loss.rows |> XDEV,loss.cols |> XDEV,loss.vals |> XDEV)
 end
 
 function train!(solver::NeuralSolver,train_state,dataloader,stats)

@@ -111,14 +111,14 @@ input_space(μ) = InputSpace(x,features(μ))
 output_space = OutputSpace(uhμ_train)
 ````
 
-## 3. The training loss: `H1L2Loss`, not `EnergyLoss`
+## 3. The training loss: `H1L2Loss`, not `ProjectionLoss`
 
-The Poisson tutorial's [`EnergyLoss`](@ref) only works because a scalar,
+The Poisson tutorial's [`ProjectionLoss`](@ref) only works because a scalar,
 order-1 FE space has exactly one free dof per evaluation point. That
 equivalence breaks for Taylor-Hood: velocity has 2 components per point and
 pressure has 1, and the point sets themselves differ in size (§2). Taking
 a Gram matrix on dofs and multiplying along the model's *point* axis (as
-`EnergyLoss` does) is therefore meaningless here.
+`ProjectionLoss` does) is therefore meaningless here.
 
 [`H1L2Loss`](@ref) sidesteps this by building its Gram matrix directly on
 `FunctionSpace`'s own `(D,N,K)` point layout -- summing an ``H^1\times L^2``

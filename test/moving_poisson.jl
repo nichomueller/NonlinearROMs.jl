@@ -89,11 +89,11 @@ output_space = OutputSpace(uhμ_train1,uhμ_train2)
 # 1) GNO
 gspace = GraphInducedSpace(output_space;radius=hd)
 gmodel = KernelNeuralModel(gspace;hidden_layers=(64,64,64),activation=tanh)
-solver = NeuralSolver(gmodel;epochs=1000,loss=EnergyLoss(H1(),fspace),print_every=50)
+solver = NeuralSolver(gmodel;epochs=1000,loss=ProjectionLoss(H1(),fspace),print_every=50)
 op = neural_operator(solver,input_space,output_space)
 # evaluation on a new mesh: same trained network, kernels integrated on the new graph
 gspace_test = GraphInducedSpace(test;radius=hd)
-op_test = replace_space(op,gspace_test)
+op_test = replace_measure(op,gspace_test)
 eval_input_space = InputSpace(test,features(μ))
 pred_uμ = solve(solver,op_test,eval_input_space)
 pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)

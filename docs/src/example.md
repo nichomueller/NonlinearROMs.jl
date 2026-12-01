@@ -192,7 +192,7 @@ output_space = OutputSpace(uhμ_train)
 
 ## 8. The training loss: an energy norm
 
-[`EnergyLoss`](@ref) wraps a Gram matrix `X` and trains in the (squared)
+[`ProjectionLoss`](@ref) wraps a Gram matrix `X` and trains in the (squared)
 `X`-induced norm of the error, rather than a plain pointwise MSE.
 [`H1Loss`](@ref) builds `X` from `fspace`'s own `(D,N,K)` point layout (a
 masked, FE-assembled stiffness form) instead of the raw FE dof numbering --

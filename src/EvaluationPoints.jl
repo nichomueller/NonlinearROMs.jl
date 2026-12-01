@@ -50,6 +50,18 @@ function discretise(a,x::EvaluationPoints)
   dataset(vals)
 end
 
+function discretise(a::RolloutData,x::EvaluationPoints)
+  data = discretise(a.data,x)
+  data1,data2 = split_stages(a,data)
+  TwoStageBuckets(data1,data2,num_clusters(a))
+end
+
+function discretise(a::TransientParamFESolution,x::EvaluationPoints)
+  map(a) do ah
+    discretise(ah,x)
+  end
+end
+
 interp(a,x::EvaluationPoints) = @abstractmethod
 get_points(x::EvaluationPoints) = @abstractmethod
 num_points(x::EvaluationPoints) = length(get_points(x))
