@@ -65,6 +65,7 @@ using GridapROMs.RBTransient
 using GridapROMs.Utils
 
 import DataStructures: OrderedDict
+import Graphs: AbstractSimpleGraph
 import Gridap.FESpaces: interpolate
 import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid

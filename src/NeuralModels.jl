@@ -95,8 +95,8 @@ function KernelNeuralModel(
   KernelNeuralModel(style,hlayers,klayers,channel_wise,activation,formatter,kernel_activation)
 end
 
-function KernelNeuralModel(f::DiscreteSpace,args...;kwargs...)
-  style = IntegralStyle(InducedMeasure(f))
+function KernelNeuralModel(meas::InducedMeasure,args...;kwargs...)
+  style = IntegralStyle(meas)
   KernelNeuralModel(style,args...;kwargs...)
 end
 

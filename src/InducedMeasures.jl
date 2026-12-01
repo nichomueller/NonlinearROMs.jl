@@ -110,11 +110,6 @@ function InducedMeasure(rule::MPRule,weights)
   InducedMeasure(rule,weights,nothing)
 end
 
-function InducedMeasure(space::DiscreteSpace;message_rule::MPRule=MPRule())
-  weights = compute_weights(space)
-  InducedMeasure(space,weights,message_rule)
-end
-
 function InducedMeasure(rule::MPRule,graph::AbstractGraph)
   weights = compute_weights(graph)
   metadata = GraphCache(graph)

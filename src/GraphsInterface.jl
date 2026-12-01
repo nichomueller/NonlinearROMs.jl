@@ -1,5 +1,5 @@
 """
-    WeightedSimpleDiGraph{Ti<:Integer,Tv<:Real} <: Graphs.AbstractSimpleGraph{Ti}
+    WeightedSimpleDiGraph{Ti<:Integer,Tv<:Real} <: AbstractSimpleGraph{Ti}
 
 A directed graph with the same internal layout as `Graphs.SimpleDiGraph{Ti}`
 (a pair of sorted forward/backward adjacency lists), extended with a scalar
@@ -14,7 +14,7 @@ By default `add_edge!` stores the same value on both sides of an edge; pass
 distinct forward/backward weights explicitly for asymmetric couplings (e.g.
 upwinded or non-symmetric operators on a mesh).
 """
-mutable struct WeightedSimpleDiGraph{Ti<:Integer,Tv<:Real} <: Graphs.AbstractSimpleGraph{Ti}
+mutable struct WeightedSimpleDiGraph{Ti<:Integer,Tv<:Real} <: AbstractSimpleGraph{Ti}
   ne::Int
   fadjlist::Vector{Vector{Ti}}
   badjlist::Vector{Vector{Ti}}
@@ -222,7 +222,7 @@ function Graphs.weights(g::WeightedSimpleDiGraph{Ti,Tv}) where {Ti,Tv}
   return sparse(I,J,V,n,n)
 end
 
-struct BipartiteGraph{Ta,Tb,A<:Graphs.AbstractSimpleGraph{Ta},B<:Graphs.AbstractSimpleGraph{Tb}} <: Graphs.AbstractSimpleGraph{Ti}
+struct BipartiteGraph{Ta,Tb,A<:AbstractSimpleGraph{Ta},B<:AbstractSimpleGraph{Tb}} <: AbstractSimpleGraph{Ta}
   in_graph::A
   out_graph::B
 end
@@ -271,12 +271,12 @@ in_weights(g::BipartiteGraph,v::Integer) = in_weights(g.in_graph,v)
 Graphs.weights(g::BipartiteGraph) = Graphs.weights(g.in_graph)
 
 """
-    struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: Graphs.AbstractSimpleGraph{Ti}
+    struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: AbstractSimpleGraph{Ti}
       graph::A
       vertex_map::B
     end
 """
-struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: Graphs.AbstractSimpleGraph{Ti}
+struct NystromSubgraph{Ti,A<:AbstractGraph{Ti},B<:AbstractVector{<:Integer}} <: AbstractSimpleGraph{Ti}
   graph::A
   vertex_map::B
 end
