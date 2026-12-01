@@ -254,15 +254,3 @@ function _merge_data(a::AbstractData,b::TwoStageBuckets)
     b.num_clusters
   )
 end
-
-_get_range(::Nothing,::Int) = Colon()
-_get_range(l_to_sample_offset::AbstractVector,l::Int) = l_to_sample_offset[l]:(l_to_sample_offset[l+1]-1)
-
-# samples are stored cluster by cluster: cluster c spans (c-1)*Δ+1:c*Δ on axis 3
-function _get_clusters(a::AbstractData,r::UnitRange{Int},nc::Int)
-  K = num_samples(a)
-  @check K % nc == 0 "Number of samples must be divisible by the number of clusters"
-  Δ = K ÷ nc
-  inds = (first(r)-1)*Δ+1:last(r)*Δ
-  view(a,:,:,inds)
-end

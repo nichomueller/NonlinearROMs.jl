@@ -165,7 +165,7 @@ function build_graph(x::EvaluationPoints;kwargs...)
 end
 
 function build_graph(x::EvaluationPoints,y::EvaluationPoints;kwargs...)
-  build_bipartite_graph(get_points(x),get_points(y);kwargs...)
+  build_graph(get_points(x),get_points(y);kwargs...)
 end
 
 # convert to dataset
@@ -227,7 +227,7 @@ end
 
 # it may be that the evaluated features have isbits or Point eltypes
 function dataset(a::Tuple{Vararg{AbstractArray}})
-  N = length(testitem(a))
+  N = length(first(a))
   offsets = zeros(Int16,1+length(a))
   @inbounds for (j,aj) in enumerate(a)
     @check length(aj) == N "All bundle elements must share the same number of points"
@@ -250,8 +250,8 @@ function dataset(a::Tuple{Vararg{AbstractArray}})
 end
 
 function dataset(a::Tuple{Vararg{AbstractArray{<:ParamBlock}}})
-  N = length(testitem(a))
-  K = param_length(testitem(testitem(a)))
+  N = length(first(a))
+  K = param_length(testitem(first(a)))
   offsets = zeros(Int16,1+length(a))
   @inbounds for (j,aj) in enumerate(a)
     @check length(aj) == N "All bundle elements must share the same number of points"

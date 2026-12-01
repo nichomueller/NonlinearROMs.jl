@@ -155,59 +155,12 @@ function _apply_kernel(k::AbstractIntegralKernel,(carrier,v),ps,st,mst)
   k((_unwrap_fixed_data(carrier),v),ps,st)
 end
 
-function _apply_kernel(
-  l::IntegralKernel{<:Any,<:Union{GraphMeasure,FESpaceMeasure,MultipleMeasure},F},
-  (carrier,v),ps,st,mst::NamedTuple
-  ) where {F<:DataFormatter}
-
-  fd = _unwrap_fixed_data(carrier)
-  xk′,next_carrier = _get_edge_input_last(l,carrier,fd,v,mst)
-  k′,st = evaluate(l.kernel,xk′,ps,st)
-  v′ = permutedims(v,(1,3,2))
-  v′_src = gather(v′,mst.src_ids)
-  y′ = _kv(k′,v′_src)
-  z′ = _integration_last(y′,l.measure,mst)
-  z = permutedims(z′,(1,3,2))
-  return (next_carrier,z),st
-end
-
-function _get_edge_input_last(
-  l::IntegralKernel{<:Any,<:Any,<:DataFormatter{<:Any,<:Any,true}},
-  carrier,fd,v,mst
-  )
-
-  x = merge_data(l.formatter,fd,v,l.coord_dims)
-  x′ = permutedims(x,(1,3,2))
-  xk′ = _gather_data_last(x′,mst.src_ids,mst.dst_ids,mst.edge_weights,get_message_rule(l.measure))
-  return xk′,carrier
-end
-
-function _get_edge_input_last(
-  l::IntegralKernel{<:Any,<:Any,F},
-  carrier,fd,v,mst
-  ) where {A,B,F<:DataFormatter{A,B,false}}
-
-  mid = objectid(l.measure)
-  use_k1 = A && !B && l.formatter.shared_coords && l.coord_dims > 0 && size(fd,1) >= l.coord_dims
-  if (
-    carrier isa EdgeDataCache{F} &&
-    carrier.measure_id == mid &&
-    carrier.coord_dims == l.coord_dims &&
-    carrier.shared_coords == use_k1 &&
-    size(carrier.edge_data,3) == num_edges(l.measure)
-  )
-    return carrier.edge_data,carrier
-  end
-  x = merge_data(l.formatter,fd,v,l.coord_dims)
-  # Opt-in K=1 fast path for coordinate-only kernels κ(x,y) on a shared mesh
-  x′ = if use_k1
-    permutedims(view(x,:,:,1:1),(1,3,2))
-  else
-    permutedims(x,(1,3,2))
-  end
-  xk′ = _gather_data_last(x′,mst.src_ids,mst.dst_ids,mst.edge_weights,get_message_rule(l.measure))
-  return xk′,EdgeDataCache{F,typeof(fd),typeof(xk′)}(fd,xk′,mid,l.coord_dims,use_k1)
-end
+# The Reactant-precomputed-state fast path (edge-last `_gather_data_last`/
+# `_integration_last` on a cached `measure_state`) used to specialize here for
+# GraphMeasure/FESpaceMeasure/MultipleMeasure. It isn't wired up for the current
+# IntegralMeasure/GraphMeasure (`measure_state(::InducedMeasure) = nothing` in
+# InducedMeasures.jl), so `_apply_kernel`'s generic method above (plain
+# `gather_data`/`integration`) is always used for now.
 
 struct AttentionKernel{A<:AbstractLuxLayer,B<:AbstractLuxLayer,C<:InducedMeasure,D<:DataFormatter} <: AbstractIntegralKernel
   score::A
@@ -429,10 +382,6 @@ end
 function attention_integral(scores,values,meas::GraphMeasure)
   α = attention(vec(scores),meas)
   scatter_data(α'.*values,meas)
-end
-
-function attention_integral(scores,values,meas::MultipleMeasure)
-  blockwise(attention_integral,meas,scores,values)
 end
 
 # reconstructs the (dout x din) matrix flattened into k's first axis and applies

@@ -38,9 +38,6 @@ using Reactant
 using SparseArrays
 using Statistics
 
-using Graphs
-using Graphs.SimpleGraphs
-
 using Gridap
 using Gridap.Algebra
 using Gridap.Arrays
@@ -65,7 +62,6 @@ using GridapROMs.RBTransient
 using GridapROMs.Utils
 
 import DataStructures: OrderedDict
-import Graphs: AbstractSimpleGraph
 import Gridap.FESpaces: interpolate
 import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid
@@ -106,8 +102,10 @@ export FullKernelFormatter
 export Sampler
 include("DataInterface.jl")
 
-export WeightedSimpleDiGraph
+export AbstractGraph
+export WeightedGraph
 export NystromSubgraph
+export induced_subgraph
 export gather_data
 export scatter_data
 export attention
@@ -132,7 +130,7 @@ export project
 include("NeuralProjections.jl")
 
 export InducedMeasure
-export FESpaceMeasure
+export IntegralMeasure
 export GraphMeasure
 export MPRule
 export PlainMP

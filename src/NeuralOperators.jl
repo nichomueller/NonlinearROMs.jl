@@ -213,162 +213,196 @@ function (m::NeuralOperator)(inputs)
   return pred
 end
 
-# """
-#     reduced_operator(
-#       solver::NeuralSolver,
-#       feop::ParamFEOperator,
-#       s::AbstractSnapshots
-#     )
+"""
+    neural_operator(solver::NeuralSolver,input,output,points::EvaluationPoints;kwargs...) -> NeuralOperator
+    neural_operator(solver::NeuralSolver,old_op::NeuralOperator,input,output,points::EvaluationPoints;kwargs...) -> NeuralOperator
 
-# Executes the **Offline Phase** for Neural Operators on steady-state problems.
-# This method triggers the training loop of the neural network specified in the `solver`.
+Executes the **Offline Phase**: trains `solver`'s model on `input` (a
+[`FeatureBundle`](@ref)/[`RolloutData`](@ref), or any `input` [`discretise`](@ref)
+accepts) and `output` (the reference solution: a `ParamFEFunction`,
+`TransientParamFESolution`/[`RolloutData`](@ref), ...), both sampled at `points`
+(an [`EvaluationPoints`](@ref)) via `discretise`.
 
-# It automatically extracts the training dataset (parameters/sensors and spatial coordinates) from the snapshots `s` and the FE operator `feop`, normalizes the data, and performs the optimization.
+The second method continues training from `old_op`, reusing its normalisation
+`stats` instead of recomputing fresh ones, so the data stays on the scale the
+already-trained parameters expect. It does **not** warm-start the network's
+own weights -- `build_model` still initialises a fresh model -- so this is
+only meaningful for retraining under the same normalisation (e.g. on a
+different `input`/`output`/`points`), not for fine-tuning `old_op` itself.
+"""
+function neural_operator(
+  solver::NeuralSolver,
+  input,output,
+  points::EvaluationPoints;
+  kwargs...
+  )
 
-# Returns a `NeuralOperator` containing the trained network, its optimized weights, and the normalization statistics required for the online phase.
-# """
-# function neural_operator(
-#   solver::NeuralSolver,
-#   input_space::AbstractInputSpace,
-#   output_space::AbstractOutputSpace;
-#   kwargs...
-#   )
+  data,stats = fetch_data_and_stats(solver,input,output,points)
+  train(solver,data,stats;kwargs...)
+end
 
-#   data,stats = fetch_data_and_stats(solver,input_space,output_space)
-#   train(solver,data,stats;kwargs...)
-# end
+function neural_operator(
+  solver::NeuralSolver,
+  old_op::NeuralOperator,
+  input,output,
+  points::EvaluationPoints;
+  kwargs...
+  )
 
-# function neural_operator(
-#   solver::NeuralSolver,
-#   old_op::NeuralOperator,
-#   input_space::AbstractInputSpace,
-#   output_space::AbstractOutputSpace;
-#   kwargs...
-#   )
+  data,stats = fetch_data_and_stats(solver,old_op,input,output,points)
+  train(solver,data,stats;kwargs...)
+end
 
-#   data,stats = fetch_data_and_stats(solver,old_op,input_space,output_space)
-#   train(solver,data,stats;kwargs...)
-# end
+"""
+    solve(solver::NeuralSolver,op::NeuralOperator,input,points::EvaluationPoints) -> AbstractData
 
-# function Algebra.solve(
-#   solver::NeuralSolver,
-#   op::NeuralOperator,
-#   input_space::AbstractInputSpace
-#   )
+Executes the **Online Phase**: evaluates the trained `op` on `input` sampled
+at `points`, de-normalising the prediction back to physical units. See
+[`NeuralProjection`](@ref)/[`interpolate`](@ref) to turn the result into an
+`FEFunction`.
+"""
+function Algebra.solve(
+  solver::NeuralSolver,
+  op::NeuralOperator,
+  input,
+  points::EvaluationPoints
+  )
 
-#   data = fetch_data_from_stats(solver,input_space,op.stats)
-#   output, = op.chain(data,op.parameters,op.states)
-#   denormalise!(output,op.stats)
-#   return output
-# end
+  data = fetch_data_from_stats(solver,input,points,op.stats)
+  output, = op.chain(data,op.parameters,op.states)
+  denormalise!(output,op.stats)
+  return output
+end
 
-# function Algebra.solve(
-#   solver::RolloutNeuralSolver,
-#   op::NeuralOperator,
-#   input_space::AbstractInputSpace,
-#   initial_output_space::AbstractOutputSpace
-#   )
+"""
+    solve(solver::RolloutNeuralSolver,op::NeuralOperator,input,initial_output,points::EvaluationPoints) -> TwoStageBuckets
 
-#   # copy: the initial state is normalised in place
-#   ic = copy(fetch_data(solver,initial_output_space))
-#   normalise!(ic,op.stats)
-#   data = fetch_data_from_stats(solver,input_space,op.stats)
-#   output = rollout(op,data,ic)
-#   denormalise!(output,op.stats)
-#   return output
-# end
+Autoregressive online phase: rolls `op` out from `initial_output` (the
+initial state, sampled at `points`, e.g. a `ParamFEFunction`) over `input`'s
+clusters (see [`rollout`](@ref)).
+"""
+function Algebra.solve(
+  solver::RolloutNeuralSolver,
+  op::NeuralOperator,
+  input,
+  initial_output,
+  points::EvaluationPoints
+  )
 
-# # rollout 
+  ic = copy(discretise(initial_output,points))
+  normalise!(ic,op.stats)
+  data = fetch_data_from_stats(solver,input,points,op.stats)
+  output = rollout(op,data,ic)
+  denormalise!(output,op.stats)
+  return output
+end
 
-# """
-#     rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData) -> TwoStageBuckets
+# rollout 
 
-# Autoregressive evaluation of a network trained by a [`RolloutNeuralSolver`](@ref):
-# starting from the initial state block `state` (one sample per parameter), every
-# cluster `c` is advanced as `ŷ₁ᶜ = N([x;F₁ᶜ;ŷ₂ᶜ⁻¹])`, `ŷ₂ᶜ = N([x;F₂ᶜ;ŷ₁ᶜ])`, with
-# `ŷ₂⁰ = state`. `data` and `state` must be normalised; the predictions are fed
-# back, and returned, normalised.
-# """
-# function rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData)
-#   msg = "Initial state and input have incompatible numbers of samples"
-#   nc = num_clusters(data)
-#   @check num_samples(data) == nc*num_samples(state) msg
-#   first_outputs = Vector{typeof(state)}(undef,nc)
-#   second_outputs = Vector{typeof(state)}(undef,nc)
-#   for c in 1:nc
-#     state = rollout_step(op,_get_clusters(data.first_stage,c:c,nc),state)
-#     first_outputs[c] = state
-#     state = rollout_step(op,_get_clusters(data.second_stage,c:c,nc),state)
-#     second_outputs[c] = state
-#   end
-#   TwoStageBuckets(cat(first_outputs...;dims=3),cat(second_outputs...;dims=3),nc)
-# end
+"""
+    rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData) -> TwoStageBuckets
 
-# function rollout_step(op::NeuralOperator,data::AbstractData,state::AbstractData)
-#   output, = op.chain(_merge_data(data,state),op.parameters,op.states)
-#   return output
-# end
+Autoregressive evaluation of a network trained by a [`RolloutNeuralSolver`](@ref):
+starting from the initial state block `state` (one sample per parameter), every
+cluster `c` is advanced as `ŷ₁ᶜ = N([x;F₁ᶜ;ŷ₂ᶜ⁻¹])`, `ŷ₂ᶜ = N([x;F₂ᶜ;ŷ₁ᶜ])`, with
+`ŷ₂⁰ = state`. `data` and `state` must be normalised; the predictions are fed
+back, and returned, normalised.
+"""
+function rollout(op::NeuralOperator,data::TwoStageBuckets,state::AbstractData)
+  msg = "Initial state and input have incompatible numbers of samples"
+  nc = num_clusters(data)
+  @check num_samples(data) == nc*num_samples(state) msg
+  first_outputs = Vector{typeof(state)}(undef,nc)
+  second_outputs = Vector{typeof(state)}(undef,nc)
+  for c in 1:nc
+    state = rollout_step(op,_get_clusters(data.first_stage,c:c,nc),state)
+    first_outputs[c] = state
+    state = rollout_step(op,_get_clusters(data.second_stage,c:c,nc),state)
+    second_outputs[c] = state
+  end
+  TwoStageBuckets(
+    cat(first_outputs...;dims=3),
+    cat(second_outputs...;dims=3),
+    nc
+  )
+end
 
-# # utils
+function rollout_step(op::NeuralOperator,data::AbstractData,state::AbstractData)
+  output, = op.chain(_merge_data(data,state),op.parameters,op.states)
+  return output
+end
 
-# fetch_data(solver::NeuralSolver,args...) = fetch_data(get_formatter(solver),args...)
-# fetch_stats(solver::NeuralSolver,args...) = fetch_stats(get_formatter(solver),args...)
-# merge_data(solver::NeuralSolver,args...) = merge_data(get_formatter(solver),args...)
+# utils
 
-# function fetch_data_and_stats(
-#   solver::NeuralSolver,
-#   input_space::AbstractInputSpace,
-#   output_space::AbstractOutputSpace
-#   )
+fetch_data(solver::NeuralSolver,args...) = fetch_data(get_formatter(solver),args...)
+fetch_stats(solver::NeuralSolver,args...) = fetch_stats(get_formatter(solver),args...)
+merge_data(solver::NeuralSolver,args...) = merge_data(get_formatter(solver),args...)
 
-#   raw_in = fetch_data(solver,input_space)
-#   input = (
-#     coords = isnothing(raw_in.coords) ? nothing : copy(raw_in.coords),
-#     features = isnothing(raw_in.features) ? nothing : copy(raw_in.features)
-#   )
-#   output = copy(fetch_data(solver,output_space))
-#   stats = fetch_stats(solver,(input,output))
-#   data = (input=merge_data(solver,input),output=output)
-#   return data,stats
-# end
+function fetch_input(solver::NeuralSolver,input,points::EvaluationPoints)
+  features = discretise(input,points)
+  coords = repeat(dataset(points),1,1,num_samples(features))
+  fetched = fetch_data(solver,(coords=coords,features=features))
+  (
+    coords = isnothing(fetched.coords) ? nothing : copy(fetched.coords),
+    features = isnothing(fetched.features) ? nothing : copy(fetched.features)
+  )
+end
 
-# function fetch_data_and_stats(
-#   solver::NeuralSolver,
-#   input_space::AbstractInputSpace
-#   )
+function fetch_data_and_stats(
+  solver::NeuralSolver,
+  input,output,
+  points::EvaluationPoints
+  )
 
-#   @notimplemented "Must provide output to properly build a normalisation factor"
-# end
+  in_data = fetch_input(solver,input,points)
+  out_data = copy(fetch_data(solver,discretise(output,points)))
+  stats = fetch_stats(solver,(in_data,out_data))
+  data = (input=merge_data(solver,in_data),output=out_data)
+  return data,stats
+end
 
-# function fetch_data_from_stats(
-#   solver::NeuralSolver,
-#   input_space::AbstractInputSpace,
-#   output_space::AbstractOutputSpace,
-#   stats::Normalisation
-#   )
+function fetch_data_and_stats(
+  solver::NeuralSolver,
+  input,
+  points::EvaluationPoints
+  )
 
-#   raw_in = fetch_data(solver,input_space)
-#   input = (
-#     coords = isnothing(raw_in.coords) ? nothing : copy(raw_in.coords),
-#     features = isnothing(raw_in.features) ? nothing : copy(raw_in.features)
-#   )
-#   output = copy(fetch_data(solver,output_space))
-#   normalise!(input,stats)
-#   normalise!(output,stats)
-#   return (input=merge_data(solver,input),output=output)
-# end
+  @notimplemented "Must provide an output/target to properly build a normalisation factor"
+end
 
-# function fetch_data_from_stats(
-#   solver::NeuralSolver,
-#   input_space::AbstractInputSpace,
-#   stats::Normalisation
-#   )
+function fetch_data_and_stats(
+  solver::NeuralSolver,
+  old_op::NeuralOperator,
+  input,output,
+  points::EvaluationPoints
+  )
 
-#   raw_in = fetch_data(solver,input_space)
-#   input = (
-#     coords = isnothing(raw_in.coords) ? nothing : copy(raw_in.coords),
-#     features = isnothing(raw_in.features) ? nothing : copy(raw_in.features)
-#   )
-#   normalise!(input,stats)
-#   return merge_data(solver,input)
-# end
+  stats = old_op.stats
+  in_data = fetch_input(solver,input,points)
+  out_data = copy(fetch_data(solver,discretise(output,points)))
+  normalise!(in_data,stats)
+  normalise!(out_data,stats)
+  data = (input=merge_data(solver,in_data),output=out_data)
+  return data,stats
+end
+
+function fetch_data_from_stats(
+  solver::NeuralSolver,
+  input,
+  points::EvaluationPoints,
+  stats::Normalisation
+  )
+
+  in_data = fetch_input(solver,input,points)
+  normalise!(in_data,stats)
+  return merge_data(solver,in_data)
+end
+
+# samples are stored cluster by cluster: cluster c spans (c-1)*Δ+1:c*Δ on axis 3
+function _get_clusters(a::AbstractData,r::UnitRange{Int},nc::Int)
+  K = num_samples(a)
+  @check K % nc == 0 "Number of samples must be divisible by the number of clusters"
+  Δ = K ÷ nc
+  inds = (first(r)-1)*Δ+1:last(r)*Δ
+  view(a,:,:,inds)
+end

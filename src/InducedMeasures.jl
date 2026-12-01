@@ -57,16 +57,11 @@ struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
 end
 
 function GraphCache(graph::AbstractGraph)
-  e = edges(graph)
-  src_ids,dst_ids = map(e) do e
-    (src(e),dst(e))
-  end |> tuple_of_arrays
-  w = get_edge_weights(graph)
-  GraphCache(graph,src_ids,dst_ids,w)
+  GraphCache(graph,get_src_ids(graph),get_dst_ids(graph),get_edge_weights(graph))
 end
 
-num_vertices(cache::GraphCache) = nv(cache.graph)
-num_edges(cache::GraphCache) = ne(cache.graph)
+num_vertices(cache::GraphCache) = num_vertices(cache.graph)
+num_edges(cache::GraphCache) = num_edges(cache.graph)
 get_src_ids(cache::GraphCache) = cache.src_ids
 get_dst_ids(cache::GraphCache) = cache.dst_ids
 get_edge_weights(cache::GraphCache) = cache.weights
@@ -76,7 +71,7 @@ function compute_weights(cache::GraphCache)
   for d in get_dst_ids(cache)
     deg[d] += 1
   end
-  @check maximum(deg) == num_vertices(cache)
+  @check minimum(deg) >= 1 "Every vertex must have at least one incoming edge (e.g. a self-loop) for the mean-aggregation (1/degree) weighting to be well defined"
   inv_deg = zeros(TData,num_vertices(cache))
   for (i,di) in enumerate(deg)
     iszero(di) && continue
@@ -113,6 +108,12 @@ end
 get_weights(meas::InducedMeasure) = meas.weights
 get_message_rule(meas::InducedMeasure) = meas.rule
 
+# Precomputed/traced measure state (e.g. gather/scatter index arrays transferred
+# once to XDEV) is not wired up for the current IntegralMeasure/GraphMeasure yet;
+# `IntegralKernels.jl`'s `IntegralKernel` always takes the plain
+# `gather_data`/`integration` path below until that lands.
+measure_state(::InducedMeasure) = nothing
+
 function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
   @check size(a,2) == num_edges(meas) msg
@@ -136,7 +137,7 @@ function _integration(a::AbstractData,meas::IntegralMeasure)
   scatter_data(a.*reshape(w,1,:,1),meas)
 end
 
-const GraphMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractVector,<:GraphCache}
+const GraphMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractArray,<:GraphCache}
 
 num_vertices(meas::GraphMeasure) = num_vertices(meas.metadata)
 num_edges(meas::GraphMeasure) = num_edges(meas.metadata)

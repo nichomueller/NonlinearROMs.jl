@@ -25,7 +25,54 @@ Two independent bugs blocked this path entirely; both are now fixed.
   `Vector{Vector{...}}`, which `isa AbstractArray{<:AbstractArray}` — `true`,
   vs `false` for the bare tuple.
 
-## 2) Does `BipartiteGraph` do what was suggested — no, not yet
+## 2) Does `BipartiteGraph` do what was suggested — FIXED (Graphs.jl dropped entirely)
+
+Rather than patch `BipartiteGraph`, the whole `Graphs.jl` dependency was
+dropped. `GraphsInterface.jl` is now a from-scratch `AbstractGraph`: a plain
+edge-list `WeightedGraph{Ti,Tv}` (`src_ids`,`dst_ids`,`weights`,`n_src`,
+`n_dst`), with `num_vertices`/`num_src_vertices`/`num_dst_vertices`/
+`num_edges`/`get_src_ids`/`get_dst_ids`/`get_edge_weights` as the whole
+interface, plus `has_edge`/`outneighbors`/`inneighbors`/`out_weights`/
+`in_weights` generically on top. `build_graph(in_coords,out_coords=in_coords)`
+is now a single function (self graph by default, bipartite when
+`out_coords` differs), using the `cmax`-scaled radius tolerance from #6.
+`NystromSubgraph`/`induced_subgraph` are reimplemented directly on the
+triplet (no `Graphs.induced_subgraph` needed). `Graphs`/`GNNGraphs`'s
+`Graphs` entry removed from `Project.toml`.
+
+Verified by rewriting `test/graphs.jl` against the new API end to end
+(3524 assertions passing: self-graph self-loops/degree, bipartite
+src≠dst including a destination set larger than the source set,
+`NystromSubgraph`/`induced_subgraph` correctness *and* completeness,
+`InducedMeasure`/`gather_data`/`scatter_data`/`attention`, all four
+`MPRule`s), plus a direct `IntegralKernel`/Lux forward pass through a
+`GraphMeasure`.
+
+This also surfaced and fixed three more pre-existing bugs blocking that
+whole path, independent of the `Graphs.jl` removal itself:
+- `InducedMeasures.jl`'s `compute_weights(cache::GraphCache)` asserted
+  `maximum(deg) == num_vertices(cache)` — true only for a complete graph,
+  so it failed on every real (sparse) graph. Every self graph from
+  `build_graph` has every vertex self-connected, so the right invariant is
+  `minimum(deg) >= 1`; fixed to that.
+- `GraphMeasure`'s type alias required `weights::B<:AbstractVector`, but
+  `compute_weights(cache::GraphCache)` returns a reshaped
+  `(1,num_vertices,1)` array for broadcasting in `_integration` — never an
+  `AbstractVector` — so no `InducedMeasure` built from a graph ever actually
+  matched the `GraphMeasure` alias, and `num_vertices`/`get_src_ids`/etc.
+  had no method. Loosened the bound to `<:AbstractArray`.
+- `IntegralKernels.jl` still referenced `measure_state`, `FESpaceMeasure`,
+  `MultipleMeasure`, `_gather_data_last`, `_integration_last` and `blockwise`
+  — all removed by the `InducedMeasures.jl` rewrite, which blocked
+  compilation outright. Added back a trivial `measure_state(::InducedMeasure)
+  = nothing` default (so `IntegralKernel` always takes the plain
+  `gather_data`/`integration` path) and deleted the dead Reactant
+  edge-last fast path and the `MultipleMeasure` `attention_integral`
+  overload that depended on those removed names. Rebuilding that fast path
+  against the new `IntegralMeasure`/`GraphMeasure` is a separate, follow-up
+  task, not attempted here.
+
+Old content, no longer accurate, kept for context:
 
 Built one directly and it doesn't work even mechanically:
 
