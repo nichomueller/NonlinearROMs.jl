@@ -3,6 +3,184 @@
 Findings below are from actually compiling/running the code (not just reading
 it), unless noted otherwise.
 
+## 6) Full test rewrite (`poisson.jl`/`projections.jl`/`heat_equation.jl`/`stokes.jl`) + `measure_state`
+
+Rewrote and *ran* (not just compiled) `test/poisson.jl`, a new
+`test/projections.jl`, and `test/heat_equation.jl` end to end, on the real
+Lux/Reactant/Enzyme training pipeline. This surfaced and fixed a long chain
+of bugs, each confirmed by an actual run before and after:
+
+- **`InducedMeasure(space::FESpace)` never called `compute_weights` at
+  all.** `InducedMeasure(rule::MPRule,weights) = InducedMeasure(rule,weights,
+  nothing)` (untyped second argument) is *more specific* than the
+  `args...` catch-all for any single-argument call, so `InducedMeasure(test)`
+  treated `test` itself as "the weights", skipping `compute_weights`
+  entirely. Confirmed directly: `meas.weights === test`. Fixed by
+  constraining that method to `weights::AbstractArray`.
+- **`compute_weights(space::FESpace) = assemble_operator(L2(),space)`
+  doesn't work**: `assemble_operator(a,feop)` needs an FE *operator*
+  (`get_trial(feop)`/`get_test(feop)`), not a bare `FESpace`. The actual
+  two-space entry point is `RBSteady._assemble_operator(a,U,V)`; for a norm
+  matrix `U=V=space`. Same issue in `ProjectionLoss`/`L2Projection`'s
+  `assemble_operator(style,space)` calls.
+- **`IntegralMeasure`'s type alias didn't match what it's built from**:
+  declared `<:NeuralProjection`, but every real constructor produces an
+  `AbstractSparseMatrix`; fixed the alias. Same class of bug as `GraphMeasure`'s
+  `<:AbstractVector` (fixed earlier this session) vs. the `(1,nv,1)` array
+  `compute_weights` actually returns.
+- **`IntegralStyle`/`_coord_dims` had no way to know the point dimension.**
+  `_coord_dims(style::IntegralStyle) = get_coords(get_space(style.measure))`
+  called a `get_space` accessor `InducedMeasure` doesn't have (it only
+  carries `rule`/`weights`/`metadata` now, no reference to the points/space
+  it was built from). Added a `coord_dims::Int` field to `InducedMeasure`,
+  defaulted from `num_point_dims(get_triangulation(space))` when building
+  from an `FESpace` and a keyword elsewhere; `_coord_dims` just reads it.
+- **`get_lumped_mass`/the non-lumped mass path were sized `nfree`, not
+  `num_dofs`.** `build_projection`'s output has one row per dof (free +
+  Dirichlet, via `_to_mf_dof`'s convention), but `assemble_vector`/
+  `assemble_matrix` only ever cover the `nfree` free dofs — `M\P` then fails
+  outright (`DimensionMismatch`) or (worse) silently divides by a
+  wrong-sized/misaligned diagonal. Pad `M` to `num_dofs(space)` with `1` on
+  the Dirichlet rows (never actually read downstream, since `FEFunction`
+  only indexes `free_values` up to `nfree`).
+- **`get_lumped_mass`'s own body referenced an undefined `v`**
+  (`∫(v)dΩ` instead of `v -> ∫(v)dΩ`) — this one method-level bug alone
+  meant `L2Projection(...;lumped=true)` (the default) never worked for *any*
+  input.
+- **Float64 silently leaking into an otherwise all-`Float32` (`TData`)
+  pipeline**, three separate places, each only visible once real training
+  ran, not from reading the code: the FE mass matrix
+  (`compute_weights(::FESpace)`), `dataset`'s generic scalar fallback
+  (`reshape(a,...)` without casting), and `L2Projection`'s non-lumped mass.
+  A Float64 weight anywhere upstream promotes every downstream broadcast,
+  and the trained network's own output silently becomes Float64.
+- **`\` on a real (non-lumped) FE mass matrix needs a dense RHS.** Julia's
+  sparse `\` auto-wraps a symmetric matrix in `Hermitian` to use CHOLMOD,
+  which doesn't support a sparse right-hand side; `build_projection`'s output
+  is cheap to densify (one column per point) instead.
+- **Non-lumped `L2Projection` found a genuine numerical-modelling trap**:
+  the default `lumped=true` row-sums the mass matrix (valid only because
+  order-1 Lagrangian basis functions are non-negative, so `∫φᵢdΩ>0`); for
+  **P2+** elements this breaks (`∫φᵢdΩ` can be ~0 or negative for
+  individual higher-order shape functions, confirmed: `M`'s diagonal had an
+  entry of `-3e-18`), blowing the "projection" up to ~1e19. Not a bug to
+  silently patch — `lumped=false` (the real mass matrix) is simply required
+  for order ≥ 2 target spaces; documented and tested in
+  `test/projections.jl`.
+- **`CellPoints` never actually flattened its (cell, point) nesting.**
+  `collect1d(a) = [a[i] for i in 1:length(a)]` (Gridap's own definition) only
+  materialises a lazy array — it does not flatten nested structure. So
+  `get_points(x::CellPoints)`, `interp(::Function,::CellPoints)` and
+  `interp(::CellField,::CellPoints)` were all returning one entry **per
+  cell**, not per point (confirmed directly: a 6×6 mesh with a 2×2
+  quadrature rule gave `num_points == 36`, not `144`). Silent everywhere
+  `CellPoints` wraps a nodal/DG dof basis with exactly one point per cell
+  (`poisson.jl`'s own `test` never hit this), but wrong for any real
+  quadrature measure or multi-point-per-cell case. Fixed `get_points`/
+  `interp(::Function,...)` with `reduce(vcat,...)` (genuine flattening); a
+  **parametric** `CellField`'s per-cell evaluation has an entirely different
+  (transposed) shape again — one `ParamBlock` *per cell*, param-indexed,
+  each entry itself a vector over that cell's points — so it needed its own
+  `flatten1d` dispatch to transpose (cell,param,point) into the
+  (point,param) layout every `dataset` method expects.
+- **`get_diri_values`'s parametric path was dead code.**
+  `similar(dv,TData,ndofs)` with a parametric `dv` (a `ConsecutiveParamVector`)
+  and a scalar `dims` just gives a plain `Vector` (Julia's generic `similar`
+  fallback), so the dedicated `_get_diri_values!(::ConsecutiveParamVector,...)`
+  method never actually got dispatched to; the generic one ran instead and
+  tried to `convert` a whole per-dof parameter vector into one `Float32`
+  scalar. Added a `_diri_vals_cache` dispatch that allocates a matching
+  `ConsecutiveParamArray` when `dv` is parametric.
+- **`_interpolate`'s free/Dirichlet value "kind" didn't match.**
+  `Px = a.projection*x |> ConsecutiveParamArray` unconditionally wraps the
+  free values as parametric, but a **non-parametric** target space's own
+  `get_dirichlet_values` stays a plain `Vector` — Gridap's `FEFunction`
+  requires both to be the same *kind* of container, not just the same
+  eltype. Added `_match_param_kind` to wrap only when the Dirichlet values
+  are themselves parametric, and flatten back to a plain vector (checking
+  `K==1`) otherwise.
+- **`split_stages` (both methods) had the wrong output-sample indexing.**
+  The `(data::AbstractData,a::RolloutData)` method used a *time*-axis index
+  (`stage_time`, 0..T) as if it were an *output-sample* index — confirmed via
+  a real 6-param, 5-cluster rollout (`DimensionMismatch: tried to assign
+  4×30×12 array to 4×30×1`). Rewrote it around the actual layout
+  (`TransientParamFunction` evaluation is time-major: cluster `c`'s block is
+  `cluster_size*nparams` wide, itself time-major-then-param), splitting each
+  cluster's block into its two stage-halves and writing them to the
+  `(c-1)*nparams+1:c*nparams` output samples, matching `RolloutData`'s own
+  documented convention. The `(data::AbstractVector{<:AbstractData},
+  a::RolloutData)` method (for a `TransientParamFESolution`) had two more
+  bugs: its local time index `it` used `stage_size` where it needed
+  `cluster_size` (silently colliding across clusters) and didn't
+  distinguish stage 1 from stage 2 at all (the already-computed, correct
+  `ids1`/`ids2` were computed and then ignored); and `similar(data,dims)` on
+  a `Vector{<:AbstractData}` allocates an array *of* `AbstractData` elements
+  (its own eltype) instead of a plain numeric array. Fixed all three.
+- **`discretise(a::TransientParamFESolution,x)` iterated the wrong
+  thing.** Iterating a `TransientParamFESolution` yields `(time,FEFunction)`
+  pairs, not bare `FEFunction`s; `map(ah -> discretise(ah,x), a)` was
+  calling `discretise` on the whole tuple, which has no `interp` method.
+  Fixed to destructure `(t,ah)`.
+- **`MultiLayerPerceptron`'s `build_model` used `size(inputs,1)` directly**,
+  which has no method for a `TwoStageBuckets` (rollout training) — only
+  `dimension(...)` is defined for both. Fixed to match the
+  `KernelNeuralModel`/`_in_dims` convention already used elsewhere.
+
+All of this is now exercised for real: `test/poisson.jl` (3 kernel
+discretisations: FE mass matrix, GNO, FNO — trained and solved, loss
+decreasing each time), `test/projections.jl` (cross-mesh + higher-order
+loss, quadrature points as evaluation points with a GNO and `NoProjection`
+raw output, a DG/non-conforming space with an exact nodal round-trip,
+exact `∘`-composition between two different meshes, and `L2Projection`
+exactness left as a documented `@test_broken` — see below), and
+`test/heat_equation.jl` (full rollout training + autoregressive online
+solve on a GNO).
+
+**Known, documented limitation**: `L2Projection` is not actually a
+quadrature-weighted L2 projection. `build_projection` (shared with the nodal
+`Projection`) matches each dof to the single point exactly coincident with
+its own node (a 0/1 indicator match) — there is no `wⱼ` (quadrature weight)
+anywhere in it, unlike explain.md's own spec (`B_ij = ∫φᵢ δ_{xⱼ} wⱼ`).
+So `M⁻¹P` is not a real L2 projection unless `points` happens to make the
+indicator-matching coincide with a weighted quadrature rule (it doesn't, in
+general) — confirmed directly: projecting a degree-2 polynomial exactly
+representable in an order-2 space, through its own nodal points, does *not*
+reproduce it (`@test_broken` in `test/projections.jl`). Fixing this properly
+needs a dedicated, quadrature-weight-aware `B` matrix constructor, which is
+a separate, larger task from everything else in this section.
+
+**Multi-field (`test/stokes.jl`) — not implemented, confirmed why**:
+`EvaluationPoints(::MultiFieldFESpace)` has no method at all (falls through
+to the abstract stub) — confirmed by trying it directly. Your own
+suggestion ("the spaces involved in the projections should be single-field")
+is the right shape for the *projection* step (project each field separately,
+using its own `Projection`/`L2Projection` on its own `SingleFieldFESpace`),
+but that alone doesn't close the gap: the kernel **measure** still needs
+*one* combined point cloud/channel layout shared across both fields (the
+old, deleted `join_spaces`/`MultipleSpaces` machinery did exactly this —
+stitching several local coordinate spaces into one global vertex/channel
+space with an explicit block offset). Rebuilding that combined-measure
+layer for the new `EvaluationPoints`/`InducedMeasure` design is a
+genuinely separate, larger piece of work, not a one-off fix alongside the
+single-field projection trick — left for a follow-up, as agreed.
+
+**`measure_state` (the Reactant-precomputed-state fast path) — not restored,
+but concretely plannable**: `IntegralKernels.jl`'s edge-last
+`_gather_data_last`/`_integration_last` fast path (and the `_apply_kernel`
+specialisation, `EdgeDataCache`, `_get_edge_input_last` that used it) were
+deleted earlier this session as dead/broken code referencing names removed
+by the `InducedMeasures.jl` rewrite (`FESpaceMeasure`, `MultipleMeasure`,
+`measure_state` itself). Restoring it is well-scoped now that `GraphCache`/
+`IntegralMeasure` are stable: add `measure_state(meas::GraphMeasure)`/
+`measure_state(meas::IntegralMeasure)` returning a `NamedTuple` of
+`src_ids`/`dst_ids`/`edge_weights`/`weights` (exactly what `GraphCache`/
+`findnz` already expose), then reinstate `_gather_data_last`/
+`_integration_last` and the `_apply_kernel` specialisation against those two
+measure types (dropping the old `FESpaceMeasure`/`MultipleMeasure` cases
+entirely, since multi-field support isn't there yet either). Did not
+implement this in the same turn as everything above — happy to do it next
+if wanted.
+
 ## 1) `split_stages`/`RolloutData` via `discretise` — FIXED
 
 Two independent bugs blocked this path entirely; both are now fixed.
@@ -163,7 +341,67 @@ are built on a single `EvaluationPoints`, so there's nowhere yet to plug in
 "integrate over quadrature points, read out at different query points" for
 the FE-measure case.
 
-## 5) `neural_operator(input, points, projection=nothing)` — reasonable, two things to settle
+## 5) `neural_operator`/`solve` in `NeuralOperators.jl` — FIXED, verified end to end
+
+`reduced_operator`/`neural_operator`/`Algebra.solve`/`fetch_data_and_stats`/
+`fetch_data_from_stats` were wired to the deleted `AbstractInputSpace`/
+`AbstractOutputSpace` types, with call sites that didn't even match the
+(stale) method signatures (wrong arg counts, an undefined `ic` variable in
+`RolloutNeuralSolver`'s `solve`). Rewritten around `EvaluationPoints`/
+`discretise`, matching `docs/literate/poisson.jl`'s own (not-yet-updated,
+but already-intended) usage `neural_operator(solver,features(μ_train),
+uhμ_train,points)`/`solve(solver,op,features(μ),points)`:
+
+- `reduced_operator` renamed into `neural_operator` (it was never exported
+  under that name — `NonlinearROMs.jl` only exports `neural_operator`, which
+  explain.md's own sketch uses for the fresh-training entry point too).
+  `neural_operator(solver,old_op::NeuralOperator,input,output,points)` is a
+  second method of the same function (not a separate name), reusing
+  `old_op.stats` instead of recomputing fresh normalisation stats — but it
+  does **not** warm-start the trained weights (`build_model` still
+  initialises fresh parameters); flagging that explicitly since the name
+  suggests otherwise.
+- New `fetch_input(solver,input,points::EvaluationPoints)`: the shared glue
+  — `discretise(input,points)` for the features, `dataset(points)`
+  (`points`' own coordinates) broadcast to the same number of samples via
+  `repeat` (needed because `cat(;dims=1)` inside `_merge_data` requires
+  matching sizes on the other axes, and coordinates start out shared across
+  all `K` samples with `K=1` on the sample axis) — then handed to the
+  solver's existing `DataFormatter`/`fetch_data` machinery unchanged.
+- `fetch_data_and_stats(solver,input,output,points)` / `fetch_data_from_stats
+  (solver,input,points,stats)` rebuilt on top of `fetch_input`: everything
+  else (`Normalisation`/`Score`/`TwoStageBuckets` handling in `Utils.jl`) was
+  already generic enough to need no changes — `discretise` returning a
+  `TwoStageBuckets` for a `RolloutData` input/output falls straight through
+  the existing dispatches.
+- `RolloutNeuralSolver`'s `Algebra.solve` restored the `initial_output`
+  argument it was missing (the undefined `ic`), `discretise`d the same way.
+
+Verified live, not just read: built an actual steady parametric Poisson
+problem (`GridapROMs`/`ParamSpace`/`ParamFunction`/`LinearParamFEOperator`,
+matching the tutorial's own setup), trained a `MultiLayerPerceptron` via
+`neural_operator(solver,features(μ_train),uhμ_train,points)` for real
+(loss dropped 0.58→0.46 over 20 epochs on the actual Lux/Reactant/Enzyme
+pipeline), ran `solve(solver,op,features(μ_test),points)` online and got a
+correctly-shaped, NaN-free prediction matching the reference's shape, and
+confirmed the continue-training variant reuses `op.stats` (`===`, not just
+`==`). This also caught and fixed two more bugs surfaced only by actually
+running it:
+- `interp(b::FeatureBundle,x::NodalPoints/CellPoints)` had been edited back
+  and forth between returning a `Tuple` (`map` over `b.bundle::NTuple`) and
+  a `Vector` (wrapped in `collect`) across this session, out of sync with
+  whichever `dataset` feature-bundle signature was live at the time. Settled
+  on `Tuple` (plain `map`, no `collect`) to match the currently-live
+  `dataset(a::Tuple{Vararg{AbstractArray}})`/`dataset(a::Tuple{Vararg
+  {AbstractArray{<:ParamBlock}}})` signatures.
+- Those two `Tuple`-typed `dataset` methods called `testitem(a)` on `a`
+  itself (the outer `Tuple`) to get a representative bundle element —
+  `testitem` has no method for a plain `Tuple` (it's a Gridap utility for
+  `AbstractArray`s, including lazy ones). Fixed to `first(a)`, which is
+  what the code actually wanted (a representative element of the Tuple,
+  not of some lazy array).
+
+## 5 (old)) `neural_operator(input, points, projection=nothing)` — reasonable, two things to settle
 
 The three-argument shape is a natural fit for what's already here
 (`discretise(input,points)` → normalize → chain → optionally

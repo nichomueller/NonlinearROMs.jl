@@ -127,6 +127,8 @@ export EvaluationPointsIds
 export build_projection
 export interpolate
 export project
+export Projection
+export L2Projection
 include("NeuralProjections.jl")
 
 export InducedMeasure

@@ -12,10 +12,7 @@ end
 build_model(::NeuralModel,args...) = @abstractmethod
 
 _coord_dims(::KernelStyle) = 0
-function _coord_dims(style::IntegralStyle)
-  coords = get_coords(get_space(style.measure))
-  isempty(coords) ? 0 : num_components(eltype(coords))
-end
+_coord_dims(style::IntegralStyle) = get_coord_dims(style.measure)
 
 function build_kernel_neural_layer(
   style::IntegralStyle,
@@ -96,15 +93,17 @@ function build_model(model::NOMAD,(inputs,outputs))
 end
 
 function build_model(model::MultiLayerPerceptron,(inputs,outputs))
-  in_dims = size(inputs,1)
-  out_dims = size(outputs,1)
+  in_dims = _in_dims(inputs,outputs)
+  out_dims = dimension(outputs)
   build_lux_chain((in_dims,model.hidden_layers...,out_dims),model.activation)
 end
 
 _to_device_loss(loss) = loss
 
 function _to_device_loss(loss::ProjectionLoss)
-  ProjectionLoss(loss.X,loss.rows |> XDEV,loss.cols |> XDEV,loss.vals |> XDEV)
+  meta = loss.metadata
+  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
+  ProjectionLoss(loss.loss_proj,loss.neural_loss_proj,dev_meta)
 end
 
 function train!(solver::NeuralSolver,train_state,dataloader,stats)

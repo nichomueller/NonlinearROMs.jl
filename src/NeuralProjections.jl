@@ -202,12 +202,24 @@ function get_diri_values(space::FESpace)
   ndofs = num_dofs(space)
   nfdofs = num_free_dofs(space)
   dv = get_dirichlet_values(space)
-  diri_vals = similar(dv,TData,ndofs)
+  diri_vals = _diri_vals_cache(dv,ndofs)
   nfdofs == ndofs && return diri_vals
   cellids = get_cell_dof_ids(space)
   cache = array_cache(cellids)
   _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
   diri_vals
+end
+
+# `similar(dv,TData,ndofs)` on a parametric `dv` discards the param axis (Julia's
+# `similar(x,T,dims...)` with scalar `dims` just gives a plain `Vector`), which then
+# makes `_get_diri_values!` dispatch to its non-parametric method and index `dv`
+# (a vector *of* per-dof values across all params) as if each entry were a scalar
+function _diri_vals_cache(dv,ndofs)
+  similar(dv,TData,ndofs)
+end
+
+function _diri_vals_cache(dv::ConsecutiveParamVector,ndofs)
+  ConsecutiveParamArray(zeros(TData,ndofs,param_length(dv)))
 end
 
 abstract type NeuralProjection <: Function end
@@ -260,18 +272,61 @@ function L2Projection(space::FESpace,points::EvaluationPoints;lumped=true)
   if lumped
     M = get_lumped_mass(space)
   else
-    M = assemble_operator(L2(),space)
+    # a row-summed/"lumped" mass is only a good (positive-diagonal) approximation
+    # for order-1 Lagrangian elements: higher-order shape functions are not
+    # non-negative, so `∫φᵢdΩ` for an individual (vertex) one can be ~0 or
+    # negative, and dividing by it blows up -- use the real mass matrix instead.
+    # `_assemble_operator` only covers the `nfree` free dofs (standard FE system
+    # matrix convention), same padding to `num_dofs(space)` as `get_lumped_mass`.
+    M0 = TData.(RBSteady._assemble_operator(L2(),space,space))
+    M = _pad_to_ndofs(M0,num_dofs(space))
   end
   P = build_projection(space,points)
   diri = get_diri_values(space)
-  LinearProjection(space,points,M \ P,diri)
+  # `\` on a symmetric real sparse matrix dispatches through CHOLMOD, which
+  # wraps it in `Hermitian` internally and does not support a sparse RHS --
+  # `P` (one column per point, typically narrow) is cheap to densify instead.
+  LinearProjection(space,points,M \ Matrix(P),diri)
 end
 
-_project(a::LinearProjection,x) = a.projection * x + a.dirichlet
+function _pad_to_ndofs(M::AbstractSparseMatrix,ndofs::Integer)
+  nf = size(M,1)
+  nf == ndofs && return M
+  I,J,V = findnz(M)
+  Tv = eltype(V)
+  for i in (nf+1):ndofs
+    push!(I,i); push!(J,i); push!(V,one(Tv))
+  end
+  sparse(I,J,V,ndofs,ndofs)
+end
+
+_project(a::LinearProjection,x) = a.projection * x .+ a.dirichlet
 
 function _interpolate(a::LinearProjection,x)
-  Px = a.projection * x |> ConsecutiveParamArray
-  FEFunction(a.space,Px) # also includes dirichlet values
+  Pxmat = a.projection * x
+  # `FEFunction(a.space,Px)`'s own dirichlet values (`get_dirichlet_values(a.space)`)
+  # are the space's native eltype (typically Float64), while `Px` is `TData`
+  # (Float32): Gridap requires both to match, so cast rather than drop the space's
+  # own (correctly-shaped, length-`num_dirichlet_dofs`) dirichlet values, which
+  # `a.dirichlet` -- length-`num_dofs`, zero on the free dofs -- is not a substitute for
+  dv = _astype(TData,get_dirichlet_values(a.space))
+  # Gridap requires `free_values`/`dirichlet_values` to be the *same kind* of
+  # container, not just the same eltype: a parametric target space gives a
+  # `ConsecutiveParamVector` `dv`, so `Px` must be wrapped to match; a plain
+  # (non-parametric) space gives a plain `dv`, so `Px` (always `(ndofs,K)`,
+  # even for the trivial `K=1` here) must be flattened back to a plain vector.
+  Px = _match_param_kind(dv,Pxmat)
+  FEFunction(a.space,Px,dv)
+end
+
+_astype(::Type{T},dv::AbstractArray) where T = T.(dv)
+_astype(::Type{T},dv::ConsecutiveParamVector) where T = ConsecutiveParamArray(T.(dv.data))
+
+_match_param_kind(::ConsecutiveParamVector,Pxmat) = ConsecutiveParamArray(Pxmat)
+
+function _match_param_kind(::AbstractVector,Pxmat)
+  @check size(Pxmat,2) == 1 "A non-parametric target space can only interpolate a single sample"
+  vec(Pxmat)
 end
 
 function Base.:∘(a::LinearProjection,b::LinearProjection)
@@ -307,14 +362,30 @@ end
     end
 """
 struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.AbstractLossFunction
-  loss_proj::A 
+  loss_proj::A
   neural_loss_proj::B
   metadata::C
 end
 
+# `LinearProjection`'s `.space`/`.points` fields (an FESpace/EvaluationPoints) are
+# not things Reactant/Enzyme can trace -- but `ProjectionLoss` is itself traced on
+# every training step (passed straight into `Lux.Training.single_train_step!`), so
+# only the array-valued `.projection`/`.dirichlet` actually used by `_project`
+# (see `project`/`unsafe_apply_loss` below) are kept; the full `LinearProjection`
+# (needed for `interpolate`, after training) is kept separately by the caller.
+struct TracedProjection{A,B} <: NeuralProjection
+  projection::A
+  dirichlet::B
+end
+
+_project(a::TracedProjection,x) = a.projection * x .+ a.dirichlet
+
+_to_traced(a::NeuralProjection) = a
+_to_traced(a::LinearProjection) = TracedProjection(a.projection,a.dirichlet)
+
 function ProjectionLoss(loss_proj::NeuralProjection,neural_loss_proj::NeuralProjection)
   metadata = nothing
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
+  ProjectionLoss(_to_traced(loss_proj),_to_traced(neural_loss_proj),metadata)
 end
 
 function ProjectionLoss(;
@@ -338,9 +409,9 @@ function ProjectionLoss(
     @check space === loss_proj.space
   end
   neural_loss_proj = loss_proj ∘ neural_proj
-  X = assemble_operator(style,space)
+  X = RBSteady._assemble_operator(style,space,space)
   metadata = LossCache(X)
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
+  ProjectionLoss(_to_traced(loss_proj),_to_traced(neural_loss_proj),metadata)
 end
 
 const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
@@ -513,6 +584,14 @@ end
 
 function get_lumped_mass(V::SingleFieldFESpace)
   dΩ = RBSteady._meas(V,V)
-  d = assemble_vector(∫(v)dΩ,V)
-  spdiagm(d)
+  d = assemble_vector(v -> ∫(v)dΩ,V)
+  # `d` only covers the `nfree` free dofs (a plain `assemble_vector` on a test
+  # space), but `build_projection`'s output (what this divides) has one row per
+  # dof of `V`, `nfree` free + `ndirichlet` Dirichlet (`_to_mf_dof`'s convention).
+  # The Dirichlet rows are never actually read downstream (Gridap's `FEFunction`
+  # only indexes a `free_values` array up to `nfree`), so pad with `1` there
+  # rather than leaving `M` too small to divide `P` by at all.
+  dfull = ones(eltype(d),num_dofs(V))
+  dfull[1:length(d)] = d
+  spdiagm(dfull)
 end

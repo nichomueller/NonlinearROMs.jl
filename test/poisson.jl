@@ -1,5 +1,6 @@
+using Test
 using DrWatson
-using Gridap 
+using Gridap
 using GridapROMs
 using GridapROMs.RBSteady
 using NonlinearROMs
@@ -50,41 +51,60 @@ uhμ_train = solve(fesolver,feop,μ_train)
 μ = realisation(pspace;nparams=1)
 uhμ = solve(fesolver,feop,μ)
 
-# NO setup
-
 dir = datadir("poisson")
 
-x = get_coords(test)
 features(μ) = FeatureBundle((aμ(μ),fμ(μ),gμ(μ),hμ(μ)))
-input_space(μ) = InputSpace(x,features(μ))
-output_space = OutputSpace(uhμ_train)
+points = EvaluationPoints(test)
 
-# test 1: Gridap-based spaces
+# The loss is assembled on `test` itself here (the simplest, best-behaved
+# choice: same mesh, same order as the training/prediction space). A loss on
+# a genuinely different (e.g. finer) mesh is a harder case -- see
+# test/projections.jl, "loss on a finer mesh than the training points".
+loss_proj = L2Projection(test,points)
+loss = ProjectionLoss(test;loss_proj)
 
-fspace = FunctionSpace(test)
-fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ))
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")
+# `trial(μr)` bakes in μr's own Dirichlet data (g(μr)): the output projection
+# has to be rebuilt per realisation (training vs. held-out), not shared.
+out_projection(μr) = Projection(trial(μr),points)
 
-# test 2: GNOs
+@testset "Poisson: Gridap-based kernel measure (FE quadrature/mass matrix)" begin
+  meas1 = InducedMeasure(test)
+  model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
+  solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
+  op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
+  pred1 = solve(solver1,op1,features(μ),points)
 
-mesh_size = 1/N
-gspace = GraphInducedSpace(test;radius=2*mesh_size)
-gmodel = KernelNeuralModel(gspace;hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(gmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ))
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
+  @test size(pred1) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred1)
 
-# test 3: FNOs
+  pred1_uhμ = interpolate(out_projection(μ),pred1)
+  visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gridap")
+end
 
-kmodel = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(kmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ))
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_fno")
+@testset "Poisson: GNO (radius graph)" begin
+  graph = build_graph(points;radius=1/N)
+  meas2 = InducedMeasure(graph;coord_dims=2)
+  model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
+  solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
+  op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
+  pred2 = solve(solver2,op2,features(μ),points)
+
+  @test size(pred2) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred2)
+
+  pred2_uhμ = interpolate(out_projection(μ),pred2)
+  visualise(dir,uhμ,pred2_uhμ;variable_name="uh_gno")
+end
+
+@testset "Poisson: FNO (spectral kernel)" begin
+  model3 = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
+  solver3 = NeuralSolver(model3;epochs=200,loss,print_every=50)
+  op3 = neural_operator(solver3,features(μ_train),uhμ_train,points)
+  pred3 = solve(solver3,op3,features(μ),points)
+
+  @test size(pred3) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred3)
+
+  pred3_uhμ = interpolate(out_projection(μ),pred3)
+  visualise(dir,uhμ,pred3_uhμ;variable_name="uh_fno")
+end

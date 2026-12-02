@@ -1,4 +1,5 @@
-using Gridap 
+using Test
+using Gridap
 using GridapROMs
 using GridapROMs.ParamDataStructures
 using GridapROMs.RBSteady
@@ -56,53 +57,40 @@ fesolver = ThetaMethod(LUSolver(),dt,θ)
 feop = TransientLinearParamFEOperator(rhs,(stiffness,mass),ptspace,trial,test)
 
 dir = datadir("heat_equation")
-mkpath(dir)
 
-μt_train = realisation(ptspace;nparams=50)
+# FE quantities (snapshots)
+
+μt_train = realisation(ptspace;nparams=20)
 μ_train = get_params(μt_train)
 uhμ_train = solve(fesolver,feop,μt_train,uh0μ)
 
-μt = realisation(ptspace;nparams=50)
+μt = realisation(ptspace;nparams=1)
 μ = get_params(μt)
 uhμ = solve(fesolver,feop,μt,uh0μ)
 
-x = get_coords(test)
 times = collect(dt:dt:tf)
+points = EvaluationPoints(test)
 
-features(μ) = RolloutData(
-  FeatureBundle((aμt(μ,times),fμt(μ,times),gμt(μ,times),hμt(μ,times))),
-  times,2
-)
-input_space(μ) = InputSpace(x,features(μ))
-output_space = OutputSpace(RolloutData(uhμ_train,times,2))
-output_space0 = OutputSpace(uh0μ(μ))
+# the network maps [x;F;previous state] -> next state (temporal bundling,
+# step=2 time slots per stage): both the features (forcing/BCs) and the
+# reference solution are wrapped as `RolloutData` over the same clustering
+features(μ) = RolloutData(FeatureBundle((aμt(μ,times),fμt(μ,times),hμt(μ,times),gμt(μ,times))),times,2)
+output(uhμt) = RolloutData(uhμt,times,2)
 
-# test 1: Gridap-based spaces
+loss_proj = L2Projection(test,points)
+loss = ProjectionLoss(test;loss_proj)
 
-fspace = FunctionSpace(test)
-fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-solver = RolloutNeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ),output_space0)
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")
+@testset "Heat equation: rollout training on a radius graph (GNO)" begin
+  graph = build_graph(points;radius=1/N)
+  meas = InducedMeasure(graph;coord_dims=2)
+  gmodel = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
+  solver = RolloutNeuralSolver(gmodel;epochs=100,loss,print_every=25)
 
-# test 2: GNOs
+  op = neural_operator(solver,features(μ_train),output(uhμ_train),points)
+  pred = solve(solver,op,features(μ),uh0μ(μ),points)
 
-mesh_size = 1/N
-gspace = GraphInducedSpace(test;radius=mesh_size)
-gmodel = KernelNeuralModel(gspace;hidden_layers=(16,16),activation=tanh)
-solver = RolloutNeuralSolver(gmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ),output_space0)
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
-
-# test 3: FNOs
-
-kmodel = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
-solver = RolloutNeuralSolver(kmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ),output_space0)
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_fno")
+  @test pred isa NonlinearROMs.TwoStageBuckets
+  @test size(pred.first_stage) == (1,NonlinearROMs.num_points(points),NonlinearROMs.num_clusters(output(uhμ)))
+  @test all(isfinite,pred.first_stage)
+  @test all(isfinite,pred.second_stage)
+end

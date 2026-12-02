@@ -90,15 +90,20 @@ num_samples(a::RolloutData) = num_samples(a.data)*num_clusters(a)
 
 function split_stages(data::AbstractData,a::RolloutData)
   D,N,TK = size(data)
-  K = div(TK,num_clusters(a))
-  ids1,ids2 = map(Iterators.product(1:stage_size(a),1:num_clusters(a))) do (s,c)
-    stage_time(a,c,1,s),stage_time(a,c,2,s)
-  end |> tuple_of_arrays
-  data1 = similar(data,(D*stage_size(a),N,num_samples(a)))
-  data2 = similar(data,(D*stage_size(a),N,num_samples(a)))
-  @inbounds @views for c in 1:num_clusters(a), s in 1:stage_size(a)
-    data1[(s-1)*D+1:s*D,:,ids1[s,c]] = data[:,:,((c-1)*K+1):(c*K)]
-    data2[(s-1)*D+1:s*D,:,ids2[s,c]] = data[:,:,((c-1)*K+1):(c*K)]
+  nc = num_clusters(a)
+  np = num_samples(a.data)
+  csize = cluster_size(a)
+  ssize = stage_size(a)
+  @check TK == nc*csize*np "Data's third axis ($TK) must equal num_clusters*cluster_size*num_samples ($(nc*csize*np))"
+  data1 = similar(data,(D*ssize,N,nc*np))
+  data2 = similar(data,(D*ssize,N,nc*np))
+  @inbounds @views for c in 1:nc, s in 1:ssize
+    out = (c-1)*np+1:c*np
+    cstart = (c-1)*csize*np
+    loc1 = (cstart+(s-1)*np+1):(cstart+s*np)
+    loc2 = (cstart+(ssize+s-1)*np+1):(cstart+(ssize+s)*np)
+    data1[(s-1)*D+1:s*D,:,out] = data[:,:,loc1]
+    data2[(s-1)*D+1:s*D,:,out] = data[:,:,loc2]
   end
   return data1,data2
 end
@@ -108,12 +113,12 @@ function split_stages(data::AbstractVector{<:AbstractData},a::RolloutData)
   ids1,ids2 = map(Iterators.product(1:stage_size(a),1:num_clusters(a))) do (s,c)
     stage_time(a,c,1,s),stage_time(a,c,2,s)
   end |> tuple_of_arrays
-  data1 = similar(data,(D*stage_size(a),N,num_samples(a)))
-  data2 = similar(data,(D*stage_size(a),N,num_samples(a)))
+  data1 = similar(testitem(data),(D*stage_size(a),N,num_samples(a)))
+  data2 = similar(testitem(data),(D*stage_size(a),N,num_samples(a)))
   @inbounds @views for c in 1:num_clusters(a), s in 1:stage_size(a)
-    it = s + (c-1)*stage_size(a)
-    data1[(s-1)*D+1:s*D,:,ids1[s,c]] .= data[it][:,:,c]
-    data2[(s-1)*D+1:s*D,:,ids2[s,c]] .= data[it][:,:,c]
+    out = (c-1)*K+1:c*K
+    data1[(s-1)*D+1:s*D,:,out] = data[ids1[s,c]]
+    data2[(s-1)*D+1:s*D,:,out] = data[ids2[s,c]]
   end
   return data1,data2
 end

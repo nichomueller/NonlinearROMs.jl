@@ -46,7 +46,8 @@ function compute_weights(proj::LinearProjection)
 end
 
 function compute_weights(space::FESpace)
-  assemble_operator(L2(),space)
+  M = RBSteady._assemble_operator(L2(),space,space)
+  TData.(M)
 end
 
 struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
@@ -80,33 +81,53 @@ function compute_weights(cache::GraphCache)
   return reshape(inv_deg,1,num_vertices(cache),1)
 end
 
+"""
+    struct InducedMeasure{A<:MPRule,B,C}
+      rule::A
+      weights::B
+      metadata::C
+      coord_dims::Int
+    end
+
+`coord_dims` is the dimension of the point cloud the measure was built on
+(e.g. `2` for a 2D mesh/point cloud) — the measure itself (a mass matrix or
+a radius graph) carries no coordinate information once built, so this has
+to be threaded through at construction time (see [`_coord_dims`](@ref)).
+"""
 struct InducedMeasure{A<:MPRule,B,C}
   rule::A
   weights::B
   metadata::C
+  coord_dims::Int
 end
 
-function InducedMeasure(rule::MPRule,weights)
-  InducedMeasure(rule,weights,nothing)
+function InducedMeasure(rule::MPRule,weights::AbstractArray;coord_dims::Int=0)
+  InducedMeasure(rule,weights,nothing,coord_dims)
 end
 
-function InducedMeasure(rule::MPRule,graph::AbstractGraph)
+function InducedMeasure(rule::MPRule,graph::AbstractGraph;coord_dims::Int=0)
   metadata = GraphCache(graph)
   weights = compute_weights(metadata)
-  InducedMeasure(rule,weights,metadata)
+  InducedMeasure(rule,weights,metadata,coord_dims)
 end
 
-function InducedMeasure(rule::MPRule,args...)
+function InducedMeasure(rule::MPRule,space::FESpace;coord_dims::Int=num_point_dims(get_triangulation(space)))
+  weights = compute_weights(space)
+  InducedMeasure(rule,weights;coord_dims)
+end
+
+function InducedMeasure(rule::MPRule,args...;coord_dims::Int=0)
   weights = compute_weights(args...)
-  InducedMeasure(rule,weights)
+  InducedMeasure(rule,weights;coord_dims)
 end
 
-function InducedMeasure(args...;message_rule::MPRule=MPRule())
-  InducedMeasure(message_rule,args...)
+function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
+  InducedMeasure(message_rule,args...;kwargs...)
 end
 
 get_weights(meas::InducedMeasure) = meas.weights
 get_message_rule(meas::InducedMeasure) = meas.rule
+get_coord_dims(meas::InducedMeasure) = meas.coord_dims
 
 # Precomputed/traced measure state (e.g. gather/scatter index arrays transferred
 # once to XDEV) is not wired up for the current IntegralMeasure/GraphMeasure yet;
@@ -124,7 +145,7 @@ function _integration(a::AbstractData,meas::InducedMeasure)
   @notimplemented
 end
 
-const IntegralMeasure{A<:MPRule} = InducedMeasure{A,<:NeuralProjection,Nothing}
+const IntegralMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractSparseMatrix,Nothing}
 
 num_vertices(meas::IntegralMeasure) = size(get_weights(meas),1)
 num_edges(meas::IntegralMeasure) = nnz(get_weights(meas))

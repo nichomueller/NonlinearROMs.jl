@@ -57,7 +57,7 @@ function discretise(a::RolloutData,x::EvaluationPoints)
 end
 
 function discretise(a::TransientParamFESolution,x::EvaluationPoints)
-  map(a) do ah
+  map(a) do (t,ah)
     discretise(ah,x)
   end
 end
@@ -81,7 +81,36 @@ struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
 end
 
 NodalPoints(a::Grid) = NodalPoints(collect1d(get_node_coordinates(a)))
-NodalPoints(V::FESpace) = NodalPoints(get_triangulation(V))
+
+# `NodalPoints(get_triangulation(V))` would give every mesh node, free or
+# Dirichlet -- but every row/column convention downstream (mass matrices,
+# `build_projection`/`build_evaluation`, `InducedMeasure(::FESpace)`) is
+# indexed by `1:num_free_dofs(V)` only, so this keeps strictly the free dof
+# nodes, one per free dof, in free-dof order.
+function NodalPoints(V::FESpace)
+  celldofs = get_fe_dof_basis(V)
+  xref = get_cell_dof_points(celldofs)
+  xphys = get_data(change_domain(xref,PhysicalDomain()))
+  cellids = get_cell_dof_ids(V)
+  nfree = num_free_dofs(V)
+  T = eltype(eltype(xphys))
+  points = Vector{T}(undef,nfree)
+  touched = falses(nfree)
+  cachex = array_cache(xphys)
+  cachei = array_cache(cellids)
+  for cell in eachindex(cellids)
+    xs = getindex!(cachex,xphys,cell)
+    ids = getindex!(cachei,cellids,cell)
+    for (i,dof) in enumerate(ids)
+      if dof > 0 && !touched[dof]
+        points[dof] = xs[i]
+        touched[dof] = true
+      end
+    end
+  end
+  @check all(touched) "Not every free dof of $(nameof(typeof(V))) has an associated node"
+  NodalPoints(points)
+end
 
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 
@@ -129,12 +158,11 @@ function get_cell_coordinates(x::CellPoints)
   get_data(change_domain(x.cellpoint,PhysicalDomain()))
 end
 
-# flattened cell by cell
-interp(a::CellField,x::CellPoints) = collect1d(a(x.cellpoint))
-interp(a::Function,x::CellPoints) = collect1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
+interp(a::CellField,x::CellPoints) = flatten1d(a(x.cellpoint))
+interp(a::Function,x::CellPoints) = flatten1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
 interp(b::FeatureBundle,x::CellPoints) = map(a ->interp(a,x),b.bundle)
 
-get_points(x::CellPoints) = collect1d(get_cell_coordinates(x))
+get_points(x::CellPoints) = reduce(vcat,get_cell_coordinates(x))
 
 """
     EvaluationPoints(V::SingleFieldFESpace) -> EvaluationPoints
@@ -184,7 +212,7 @@ end
 
 function dataset(a::AbstractArray{T}) where T
   @notimplementedif !isbitstype(T)
-  return reshape(a,1,length(a),1)
+  return reshape(TData.(a),1,length(a),1)
 end
 
 function dataset(a::AbstractArray{<:Point{D}}) where D
@@ -277,6 +305,39 @@ function dataset(a::Tuple{Vararg{AbstractArray{<:ParamBlock}}})
 end
 
 # utils
+
+flatten1d(a) = @notimplemented
+
+function flatten1d(a::LazyArray{G,A}) where {G,T<:Number,A<:AbstractArray{T}}
+  cache = array_cache(a)
+  lengs = map(length,a)
+  v = Vector{T}(undef,sum(lengs))
+  count = 0
+  for i in eachindex(a)
+    ai = getindex!(cache,a,i)
+    li = length(ai)
+    for p in 1:li
+      v[count+p] = ai[p]
+    end
+    count += li
+  end
+  return v
+end
+
+function flatten1d(a::LazyArray{G,A}) where {G,T<:Number,A<:ParamBlock{T}}
+  cache = array_cache(a)
+  item = getindex!(cache,a,1)
+  len = length(a)
+  plen = param_length(item)
+  m = Matrix{T}(undef,plen,len)
+  for j in eachindex(a)
+    ai = getindex!(cache,a,j)
+    for i in 1:plen
+      m[i,j] = param_getindex(ai,i)
+    end
+  end
+  return m
+end
 
 function get_cell_dof_points(celldofs::CellDof)
   cell_nodes = lazy_map(_dof_nodes,get_data(celldofs))
