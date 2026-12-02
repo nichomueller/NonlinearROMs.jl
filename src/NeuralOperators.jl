@@ -195,8 +195,7 @@ the inputs must then live on `get_coords(space)`.
 """
 function replace_measure(op::NeuralOperator,meas::InducedMeasure)
   chain = replace_measure(op.chain,meas)
-  states = replace_measure_state(chain,op.states)
-  NeuralOperator(chain,op.parameters,states,op.stats)
+  NeuralOperator(chain,op.parameters,op.states,op.stats)
 end
 
 """

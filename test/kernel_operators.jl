@@ -151,17 +151,17 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     @test KernelNeuralModel(gspace;hidden_layers=(32,32),kernel_layers=()).kernel_layers == ()
 
 
-    # Opt-in SpatialKernelFormatter(;shared_coords=true) K=1 fast-path matches sample-by-sample
-    shared_coords = repeat(rand(TData,2,N,1),1,1,K)
+    # Opt-in SpatialKernelFormatter() K=1 fast-path matches sample-by-sample
+    coords = repeat(rand(TData,2,N,1),1,1,K)
     var_feats = rand(TData,in_dims - 2,N,K)
-    sp_in = vcat(shared_coords,var_feats)
+    sp_in = vcat(coords,var_feats)
     for cw in (true,false)
       kno_sp = KernelNeuralModel(
         gspace;
         hidden_layers=(8,8,8),
         channel_wise=cw,
         activation=tanh,
-        formatter=SpatialKernelFormatter(;shared_coords=true)
+        formatter=SpatialKernelFormatter()
       )
       ch_sp = build_model(kno_sp,(sp_in,dummy_out))
       ps_sp,st_sp = Lux.setup(Random.default_rng(),ch_sp)
@@ -172,7 +172,7 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
       end
     end
 
-    # Default SpatialKernelFormatter() (shared_coords=false) handles sample-varying coordinates
+    # Default SpatialKernelFormatter() handles sample-varying coordinates
     var_coords = rand(TData,2,N,K)
     sp_var_in = vcat(var_coords,var_feats)
     kno_sp_var = KernelNeuralModel(
@@ -302,10 +302,10 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     dummy_dl_data = (rand(TData,2,4,8),rand(TData,1,4,8))
     @test_logs (:warn,r"Dropping") NonlinearROMs.get_data_loader(slv_drop,dummy_dl_data;shuffle=false)
 
-    # # End-to-end training with SpatialKernelFormatter (standard & shared_coords), StateKernelFormatter, and non-uniform widths
+    # # End-to-end training with SpatialKernelFormatter, StateKernelFormatter, and non-uniform widths
     for (fmt,hlayers) in (
       (SpatialKernelFormatter(),(8,8)),
-      (SpatialKernelFormatter(;shared_coords=true),(8,8,8)),
+      (SpatialKernelFormatter(),(8,8,8)),
       (StateKernelFormatter(),(8,8)),
       (FeatureKernelFormatter(),(8,12,8))
     )

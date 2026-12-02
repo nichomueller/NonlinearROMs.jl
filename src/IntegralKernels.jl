@@ -74,18 +74,6 @@ function (l::FourierKernel)((fixed_data,v),ps,st)
   return (fixed_data,y),st
 end
 
-# Carries hoisted per-edge inputs across layers sharing the same formatter/measure
-struct EdgeDataCache{F<:DataFormatter,A,B}
-  fixed_data::A
-  edge_data::B
-  measure_id::UInt
-  coord_dims::Int
-  shared_coords::Bool
-end
-
-_unwrap_fixed_data(x) = x
-_unwrap_fixed_data(x::EdgeDataCache) = x.fixed_data
-
 """
     struct IntegralKernel{A<:AbstractLuxLayer,B<:InducedMeasure,C<:DataFormatter} <: AbstractIntegralKernel
       kernel::A
@@ -105,13 +93,7 @@ and fed to `kernel` -- different layers legitimately want different subsets
 are exactly a choice of `formatter`). `coord_dims` is how many of `fixed_data`'s
 leading rows are coordinates (vs. features), which `formatter`'s
 `pass_coords`/`pass_features` use to select which part of `fixed_data` to keep
-(see [`DataInterface.merge_data`](@ref)). For coordinate-only formatters
-(`pass_coords=Val(true)`, `pass_features=Val(false)`, `pass_new_data=Val(false)`,
-e.g. [`SpatialKernelFormatter`](@ref)) with `shared_coords=true` and
-`coord_dims > 0`, the spatial coordinates are assumed to be shared across
-samples in a batch so `kernel` is evaluated on a single slice (`K=1`) and
-broadcast in `_kv`. `fixed_data` passes through unchanged so the next layer can
-use it too.
+(see [`DataInterface.merge_data`](@ref)).
 """
 struct IntegralKernel{A<:AbstractLuxLayer,B<:InducedMeasure,C<:DataFormatter} <: AbstractIntegralKernel
   kernel::A
@@ -133,34 +115,14 @@ function Lux.initialstates(rng::AbstractRNG,l::IntegralKernel)
   Lux.initialstates(rng,l.kernel)
 end
 
-function (l::IntegralKernel)((fixed_data,v),ps,st)
-  mst = measure_state(l.measure)
-  if isnothing(mst)
-    fd = _unwrap_fixed_data(fixed_data)
-    x = merge_data(l.formatter,fd,v,l.coord_dims)
-    xk = gather_data(x,l.measure)
-    k,st = evaluate(l.kernel,xk,ps,st)
-    y = kv(k,v,l.measure)
-    z = integration(y,l.measure)
-    return (fd,z),st
-  end
-  (next_carrier,z),st = _apply_kernel(l,(fixed_data,v),ps,st,mst)
-  return (_unwrap_fixed_data(next_carrier),z),st
+function (l::IntegralKernel)((fd,v),ps,st)
+  x = merge_data(l.formatter,fd,v,l.coord_dims)
+  xk = gather_data(x,l.measure)
+  k,st = evaluate(l.kernel,xk,ps,st)
+  y = kv(k,v,l.measure)
+  z = integration(y,l.measure)
+  return (fd,z),st
 end
-
-_kernel_measure_state(::AbstractIntegralKernel) = nothing
-_kernel_measure_state(k::IntegralKernel) = measure_state(k.measure)
-
-function _apply_kernel(k::AbstractIntegralKernel,(carrier,v),ps,st,mst)
-  k((_unwrap_fixed_data(carrier),v),ps,st)
-end
-
-# The Reactant-precomputed-state fast path (edge-last `_gather_data_last`/
-# `_integration_last` on a cached `measure_state`) used to specialize here for
-# GraphMeasure/FESpaceMeasure/MultipleMeasure. It isn't wired up for the current
-# IntegralMeasure/GraphMeasure (`measure_state(::InducedMeasure) = nothing` in
-# InducedMeasures.jl), so `_apply_kernel`'s generic method above (plain
-# `gather_data`/`integration`) is always used for now.
 
 struct AttentionKernel{A<:AbstractLuxLayer,B<:AbstractLuxLayer,C<:InducedMeasure,D<:DataFormatter} <: AbstractIntegralKernel
   score::A
@@ -183,8 +145,7 @@ function Lux.initialstates(rng::AbstractRNG,l::AttentionKernel)
   )
 end
 
-function (l::AttentionKernel)((fixed_data,v),ps,st)
-  fd = _unwrap_fixed_data(fixed_data)
+function (l::AttentionKernel)((fd,v),ps,st)
   x = merge_data(l.formatter,fd,v)
   xk = gather_data(x,l.measure)
   s,st_score = evaluate(l.score,xk,ps.score,st.score)
@@ -217,8 +178,7 @@ function Lux.initialstates(rng::AbstractRNG,l::MultipleAttentionKernel{N}) where
   )
 end
 
-function (l::MultipleAttentionKernel{N})((fixed_data,v),ps,st) where N
-  fd = _unwrap_fixed_data(fixed_data)
+function (l::MultipleAttentionKernel{N})((fd,v),ps,st) where N
   x = merge_data(l.formatter,fd,v)
   xk = gather_data(x,l.measure)
   st_score = ()
@@ -290,16 +250,15 @@ end
 function Lux.initialstates(rng::AbstractRNG,l::KernelNeuralLayer)
   return (
     kernel = Lux.initialstates(rng,l.kernel),
-    measure = _kernel_measure_state(l.kernel),
   )
 end
 
 function (l::KernelNeuralLayer)((carrier,v),ps,st)
-  (next_carrier,kout),kst = _apply_kernel(l.kernel,(carrier,v),ps.kernel,st.kernel,st.measure)
+  (_,kout),kst = l.kernel((fixed_data,v),ps.kernel,st.kernel)
   sz = size(v)
-  wout = reshape(ps.weights * reshape(v,sz[1],:),l.out_dims,Base.tail(sz)...)
+  wout = reshape(ps.weights*reshape(v,sz[1],:),l.out_dims,Base.tail(sz)...)
   y = l.activation.(wout .+ kout .+ ps.bias)
-  return (next_carrier,y),(kernel=kst,measure=st.measure)
+  return (fixed_data,y),(kernel=kst,)
 end
 
 # evaluation on a new mesh
@@ -324,16 +283,6 @@ end
 
 function replace_measure(k::MultipleAttentionKernel,meas::InducedMeasure)
   MultipleAttentionKernel(k.scores,k.values,k.aggregation,meas,k.formatter)
-end
-
-replace_measure_state(::AbstractLuxLayer,st) = st
-
-function replace_measure_state(c::Lux.Chain,st::NamedTuple)
-  NamedTuple{keys(st)}(map(replace_measure_state,values(c.layers),values(st)))
-end
-
-function replace_measure_state(l::KernelNeuralLayer,st::NamedTuple)
-  (kernel=st.kernel,measure=_kernel_measure_state(l.kernel))
 end
 
 # utils
@@ -384,9 +333,7 @@ function attention_integral(scores,values,meas::GraphMeasure)
   scatter_data(α'.*values,meas)
 end
 
-# reconstructs the (dout x din) matrix flattened into k's first axis and applies
-# it to v, batched over the two trailing axes (either (E,K) or (K,E), allowing
-# singleton broadcast axes in k such as K=1)
+# reconstructs the (dout x din) matrix flattened into k's first axis and applies it to v
 function _kv(k::AbstractData,v::AbstractData)
   din,n2,n3 = size(v)
   kdim = size(k,1)

@@ -81,36 +81,7 @@ struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
 end
 
 NodalPoints(a::Grid) = NodalPoints(collect1d(get_node_coordinates(a)))
-
-# `NodalPoints(get_triangulation(V))` would give every mesh node, free or
-# Dirichlet -- but every row/column convention downstream (mass matrices,
-# `build_projection`/`build_evaluation`, `InducedMeasure(::FESpace)`) is
-# indexed by `1:num_free_dofs(V)` only, so this keeps strictly the free dof
-# nodes, one per free dof, in free-dof order.
-function NodalPoints(V::FESpace)
-  celldofs = get_fe_dof_basis(V)
-  xref = get_cell_dof_points(celldofs)
-  xphys = get_data(change_domain(xref,PhysicalDomain()))
-  cellids = get_cell_dof_ids(V)
-  nfree = num_free_dofs(V)
-  T = eltype(eltype(xphys))
-  points = Vector{T}(undef,nfree)
-  touched = falses(nfree)
-  cachex = array_cache(xphys)
-  cachei = array_cache(cellids)
-  for cell in eachindex(cellids)
-    xs = getindex!(cachex,xphys,cell)
-    ids = getindex!(cachei,cellids,cell)
-    for (i,dof) in enumerate(ids)
-      if dof > 0 && !touched[dof]
-        points[dof] = xs[i]
-        touched[dof] = true
-      end
-    end
-  end
-  @check all(touched) "Not every free dof of $(nameof(typeof(V))) has an associated node"
-  NodalPoints(points)
-end
+NodalPoints(V::FESpace) = NodalPoints(get_triangulation(V))
 
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 
@@ -158,8 +129,8 @@ function get_cell_coordinates(x::CellPoints)
   get_data(change_domain(x.cellpoint,PhysicalDomain()))
 end
 
-interp(a::CellField,x::CellPoints) = flatten1d(a(x.cellpoint))
-interp(a::Function,x::CellPoints) = flatten1d(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
+interp(a::CellField,x::CellPoints) = get_interp(a(x.cellpoint))
+interp(a::Function,x::CellPoints) = get_interp(lazy_map(Broadcasting(a),get_cell_coordinates(x)))
 interp(b::FeatureBundle,x::CellPoints) = map(a ->interp(a,x),b.bundle)
 
 get_points(x::CellPoints) = reduce(vcat,get_cell_coordinates(x))
@@ -198,13 +169,15 @@ end
 
 # convert to dataset
 
-function dataset(x::EvaluationPoints{D}) where D
+function dataset(x::EvaluationPoints{D};K=1) where D
   points = get_points(x)
   N = length(points)
-  data = zeros(TData,D,N,1)
+  data = zeros(TData,D,N,K)
   @inbounds for (i,p) in enumerate(points)
-    for d in 1:D 
-      data[d,i,1] = p.data[d]
+    for k in 1:K
+      for d in 1:D
+        data[d,i,k] = p.data[d]
+      end
     end
   end
   return data
@@ -212,40 +185,16 @@ end
 
 function dataset(a::AbstractArray{T}) where T
   @notimplementedif !isbitstype(T)
-  return reshape(TData.(a),1,length(a),1)
+  return reshape(TData.(a),1,size(a,1),size(a,2))
 end
 
 function dataset(a::AbstractArray{<:Point{D}}) where D
-  data = zeros(TData,D,length(a),1)
-  @inbounds for i in eachindex(a)
-    for d in 1:D
-      data[d,i,1] = a[i].data[d]
-    end
-  end
-  return data
-end
-
-function dataset(a::AbstractArray{<:ParamBlock{T}}) where T
   @notimplementedif !isbitstype(T)
-  K = param_length(first(a))
-  data = zeros(TData,1,length(a),K)
-  @inbounds for i in eachindex(a)
-    for k in 1:K
-      data[1,i,k] = param_getindex(a[i],k)
-    end
-  end
-  return data
-end
-
-function dataset(a::AbstractArray{<:ParamBlock{<:Point{D}}}) where D
-  K = param_length(first(a))
-  data = zeros(TData,D,length(a),K)
-  @inbounds for i in eachindex(a)
-    for k in 1:K
-      aik = param_getindex(a[i],k)
-      for d in 1:D
-        data[d,i,k] = aik.data[d]
-      end
+  data = zeros(TData,D,size(a,1),size(a,2))
+  @inbounds for k in axes(a,2), i in axes(a,1)
+    aik = a[i,k]
+    for d in 1:D
+      data[d,i,k] = aik.data[d]
     end
   end
   return data
@@ -255,10 +204,12 @@ end
 
 # it may be that the evaluated features have isbits or Point eltypes
 function dataset(a::Tuple{Vararg{AbstractArray}})
-  N = length(first(a))
+  N = size(first(a),1)
+  K = size(first(a),2)
   offsets = zeros(Int16,1+length(a))
   @inbounds for (j,aj) in enumerate(a)
-    @check length(aj) == N "All bundle elements must share the same number of points"
+    @check size(aj,1) == N "All bundle functions must share the same number of points and parameters"
+    @check size(aj,2) == K "All bundle functions must share the same number of points and parameters"
     T = eltype(aj)
     offsets[j+1] = num_indep_components(T)
   end
@@ -268,36 +219,10 @@ function dataset(a::Tuple{Vararg{AbstractArray}})
   @inbounds for (j,aj) in enumerate(a)
     pini = offsets[j]
     pend = offsets[j+1]-1
-    for (i,aji) in enumerate(aj)
+    for k in 1:K, i in 1:N
+      aj_ik = aj[i,k]
       for (lp,p) in enumerate(pini:pend)
-        data[p,i,1] = _component(aji,lp)
-      end
-    end
-  end
-  return data
-end
-
-function dataset(a::Tuple{Vararg{AbstractArray{<:ParamBlock}}})
-  N = length(first(a))
-  K = param_length(testitem(first(a)))
-  offsets = zeros(Int16,1+length(a))
-  @inbounds for (j,aj) in enumerate(a)
-    @check length(aj) == N "All bundle elements must share the same number of points"
-    T = eltype(testitem(aj))
-    offsets[j+1] = num_indep_components(T)
-  end
-  length_to_ptrs!(offsets)
-  D = offsets[end]-1
-  data = zeros(TData,D,N,K)
-  @inbounds for (j,aj) in enumerate(a)
-    pini = offsets[j]
-    pend = offsets[j+1]-1
-    for (i,aji) in enumerate(aj)
-      for k in 1:K
-        ajik = param_getindex(aji,k)
-        for (lp,p) in enumerate(pini:pend)
-          data[p,i,k] = _component(ajik,lp)
-        end
+        data[p,i,k] = _component(aj_ik,lp)
       end
     end
   end
@@ -306,34 +231,48 @@ end
 
 # utils
 
-flatten1d(a) = @notimplemented
+get_interp(a) = @abstractmethod
+get_interp(a::AbstractArray) = a
 
-function flatten1d(a::LazyArray{G,A}) where {G,T<:Number,A<:AbstractArray{T}}
+function get_interp(a::AbstractArray{A}) where {T<:Number,A<:ParamBlock{T}}
+  item = first(a)
+  len = length(a)
+  plen = param_length(item)
+  m = Matrix{T}(undef,len,plen)
+  for (i,ai) in enumerate(a)
+    for j in 1:plen
+      m[i,j] = param_getindex(ai,j)
+    end
+  end
+  return m
+end
+
+function get_interp(a::LazyArray{G,A}) where {G,T<:Number,A<:AbstractArray{T}}
   cache = array_cache(a)
   lengs = map(length,a)
   v = Vector{T}(undef,sum(lengs))
   count = 0
-  for i in eachindex(a)
-    ai = getindex!(cache,a,i)
-    li = length(ai)
-    for p in 1:li
-      v[count+p] = ai[p]
+  for j in eachindex(a)
+    aj = getindex!(cache,a,j)
+    lj = length(aj)
+    for p in 1:lj
+      v[count+p] = aj[p]
     end
-    count += li
+    count += lj
   end
   return v
 end
 
-function flatten1d(a::LazyArray{G,A}) where {G,T<:Number,A<:ParamBlock{T}}
+function get_interp(a::LazyArray{G,A}) where {G,T<:Number,A<:ParamBlock{T}}
   cache = array_cache(a)
   item = getindex!(cache,a,1)
   len = length(a)
   plen = param_length(item)
-  m = Matrix{T}(undef,plen,len)
-  for j in eachindex(a)
-    ai = getindex!(cache,a,j)
-    for i in 1:plen
-      m[i,j] = param_getindex(ai,i)
+  m = Matrix{T}(undef,len,plen)
+  for i in eachindex(a)
+    ai = getindex!(cache,a,i)
+    for j in 1:plen
+      m[i,j] = param_getindex(ai,j)
     end
   end
   return m

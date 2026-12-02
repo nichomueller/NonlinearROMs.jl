@@ -129,7 +129,6 @@ struct DataFormatter{A,B,C,D,E<:NormStyle}
   pass_new_data::Val{C}
   sampler::Sampler{D}
   norm_style::E
-  shared_coords::Bool
 end
 
 function DataFormatter(
@@ -140,7 +139,7 @@ function DataFormatter(
   norm_style::E
   ) where {A,B,C,D,E<:NormStyle}
 
-  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style,false)
+  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style)
 end
 
 function DataFormatter(;
@@ -148,17 +147,17 @@ function DataFormatter(;
   pass_features=Val{true}(),
   pass_new_data=Val{false}(),
   sampler=Sampler(),
-  norm_style=NormStyle(),
-  shared_coords::Bool=false
+  norm_style=NormStyle()
   )
 
-  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style,shared_coords)
+  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style)
 end
 
-# Constructors for the 3 formulations of Kovachki et al. (Sec. 3, Eqs. 7, 8, 9):
-# Eq. (7): κ(x, y) -- pass `shared_coords=true` to enable the K=1 fast path when coordinates are shared across samples
-function SpatialKernelFormatter(;shared_coords::Bool=false,kwargs...)
-  DataFormatter(;pass_coords=Val(true),pass_features=Val(false),pass_new_data=Val(false),shared_coords,kwargs...)
+# Constructors for the 3 formulations of Kovachki et al. (Sec. 3, Eqs. 7, 8, 9)
+
+# Eq. (7): κ(x, y)
+function SpatialKernelFormatter(;kwargs...)
+  DataFormatter(;pass_coords=Val(true),pass_features=Val(false),pass_new_data=Val(false),kwargs...)
 end
 
 # Eq. (8): κ(x, y, a(x), a(y))
