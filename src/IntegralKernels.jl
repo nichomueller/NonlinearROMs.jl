@@ -253,7 +253,7 @@ function Lux.initialstates(rng::AbstractRNG,l::KernelNeuralLayer)
   )
 end
 
-function (l::KernelNeuralLayer)((carrier,v),ps,st)
+function (l::KernelNeuralLayer)((fixed_data,v),ps,st)
   (_,kout),kst = l.kernel((fixed_data,v),ps.kernel,st.kernel)
   sz = size(v)
   wout = reshape(ps.weights*reshape(v,sz[1],:),l.out_dims,Base.tail(sz)...)

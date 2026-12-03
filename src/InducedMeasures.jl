@@ -129,12 +129,6 @@ get_weights(meas::InducedMeasure) = meas.weights
 get_message_rule(meas::InducedMeasure) = meas.rule
 get_coord_dims(meas::InducedMeasure) = meas.coord_dims
 
-# Precomputed/traced measure state (e.g. gather/scatter index arrays transferred
-# once to XDEV) is not wired up for the current IntegralMeasure/GraphMeasure yet;
-# `IntegralKernels.jl`'s `IntegralKernel` always takes the plain
-# `gather_data`/`integration` path below until that lands.
-measure_state(::InducedMeasure) = nothing
-
 function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
   @check size(a,2) == num_edges(meas) msg

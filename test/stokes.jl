@@ -71,30 +71,9 @@ output = uhμ_train
 
 # in_data = NonlinearROMs.fetch_input(solver2,input,points)
 # feats = discretise(input,points)
-vals = NonlinearROMs.interp(input,points)
-NonlinearROMs.dataset(vals)
-N = size(first(a),1)
-K = size(first(a),2)
-offsets = zeros(Int16,1+length(a))
-@inbounds for (j,aj) in enumerate(a)
-  @check size(aj,1) == N "All bundle functions must share the same number of points and parameters"
-  @check size(aj,2) == K "All bundle functions must share the same number of points and parameters"
-  T = eltype(aj)
-  offsets[j+1] = num_indep_components(T)
-end
-length_to_ptrs!(offsets)
-D = offsets[end]-1
-data = zeros(TData,D,N,1)
-@inbounds for (j,aj) in enumerate(a)
-  pini = offsets[j]
-  pend = offsets[j+1]-1
-  for k in 1:K, i in 1:N
-    aj_ik = aj[i,k]
-    for (lp,p) in enumerate(pini:pend)
-      data[p,i,k] = _component(aj_ik,lp)
-    end
-  end
-end
+indata = discretise(input,points)
+tgdata = discretise(output,points)
+loss
 
 STOP
 # # NO setup

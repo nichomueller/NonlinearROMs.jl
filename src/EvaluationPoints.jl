@@ -19,89 +19,94 @@ function Arrays.evaluate!(cache,k::Function,f::ParamBlock,x)
   g
 end
 
-function Arrays.return_cache(a::Interpolable{<:MultiFieldFEFunction},x::Point)
-  f = a.uh
-  trian = get_triangulation(first(f))
-  cache1 = CellData._point_to_cell_cache(a.searchmethod,trian)
+for T in (:MultiFieldFEFunction,:MultiFieldParamFEFunction)
+  @eval begin
+    
+    function Arrays.return_cache(a::Interpolable{A,<:$T},x::Point) where A
+      f = a.uh
+      trian = get_triangulation(first(f))
+      cache1 = CellData._point_to_cell_cache(a.searchmethod,trian)
 
-  cache2 = ()
-  for fi in f
-    cell_f = get_array(fi)
-    cell_f_cache = array_cache(cell_f)
-    cf = testitem(cell_f)
-    f_cache = return_cache(cf,x)
-    cache2 = (cache2...,cell_f_cache,f_cache,cell_f,fi)
-  end
+      cache2 = ()
+      for fi in f
+        cell_f = get_array(fi)
+        cell_f_cache = array_cache(cell_f)
+        cf = testitem(cell_f)
+        f_cache = return_cache(cf,x)
+        cache2 = (cache2...,(cell_f_cache,f_cache,cell_f,fi))
+      end
 
-  return cache1,cache2
-end
+      return cache1,cache2
+    end
 
-function Arrays.return_cache(f::MultiFieldFEFunction,x::Point)
-  trian = get_triangulation(first(f))
-  flag = all(get_triangulation(fi) === trian for fi in f)
-  if all(get_triangulation(fi) === trian for fi in f)
-    cache = return_cache(Interpolable(f),x)
-  else
-    cache = ()
-    for fi in f
-      cachei = return_cache(Interpolable(fi),x)
-      cache = (cache...,cachei)
+    function Arrays.return_cache(f::$T,x::Point)
+      trian = get_triangulation(first(f))
+      flag = all(get_triangulation(fi) === trian for fi in f)
+      if all(get_triangulation(fi) === trian for fi in f)
+        cache = return_cache(Interpolable(f),x)
+      else
+        cache = ()
+        for fi in f
+          cachei = return_cache(Interpolable(fi),x)
+          cache = (cache...,cachei)
+        end
+      end
+      return flag,cache
+    end
+
+    function Arrays.evaluate!(c,f::$T,x::Point)
+      flag,cache = c
+      evals = []
+      if flag
+        cache1,cache2 = cache
+        cell = CellData._point_to_cell!(cache1,x)
+        @check length(cache2) == num_fields(f) "Wrong cache"
+        for (fi,ci2) in zip(f,cache2)
+          cell_f_cache,f_cache,cell_f,f₀ = ci2
+          @check fi === f₀ "Wrong cache"
+          cf = getindex!(cell_f_cache,cell_f,cell)
+          fx = evaluate!(f_cache,cf,x)
+          push!(evals,fx)
+        end
+      else
+        for (fi,ci) in zip(f,cache)
+          fx = evaluate!(ci,fi,x)
+          push!(evals,fx)
+        end
+      end
+      ArrayBlock(evals,fill(true,size(evals)))
+    end
+
+    function Arrays.evaluate!(c,f::$T,point_to_x::AbstractVector{<:Point})
+      flag,cache = c
+      evals = []
+      if flag
+        cache1,cache2 = cache
+        @check length(cache2) == num_fields(f) "Wrong cache"
+        _,_,_,_,_,cell_map,_ = cache1
+        ncells = length(cell_map)
+        x_to_cell(x) = CellData._point_to_cell!(cache1,x)
+        point_to_cell = map(x_to_cell,point_to_x)
+        cell_to_points,point_to_lpoint = make_inverse_table(point_to_cell,ncells)
+        cell_to_xs = lazy_map(Broadcasting(Reindex(point_to_x)),cell_to_points)
+        for (fi,ci2) in zip(f,cache2)
+          f₀ = last(ci2)
+          @check fi === f₀ "Wrong cache"
+          cell_to_f = get_array(fi)
+          cell_to_fxs = lazy_map(evaluate,cell_to_f,cell_to_xs)
+          point_to_fxs = lazy_map(Reindex(cell_to_fxs),point_to_cell)
+          point_to_fx = lazy_map(getindex,point_to_fxs,point_to_lpoint)
+          push!(evals,collect(point_to_fx))
+        end
+      else
+        for (fi,ci) in zip(f,cache)
+          fx = evaluate!(ci,fi,point_to_x)
+          push!(evals,fx)
+        end
+      end
+      ArrayBlock(evals,fill(true,size(evals)))
     end
   end
-  return flag,cache
-end
-
-function Arrays.evaluate!(c,f::MultiFieldFEFunction,x::Point)
-  flag,cache = c
-  evals = []
-  if flag
-    cache1,cache2 = cache
-    cell = CellData._point_to_cell!(cache1,x)
-    @check length(cache2) == num_fields(f) "Wrong cache"
-    for (fi,ci2) in zip(f,cache2)
-      cell_f_cache,f_cache,cell_f,f₀ = ci2
-      @check fi === f₀ "Wrong cache"
-      cf = getindex!(cell_f_cache,cell_f,cell)
-      fx = evaluate!(f_cache,cf,x)
-      push!(evals,fx)
-    end
-  else
-    for (fi,ci) in zip(f,cache)
-      fx = evaluate!(ci,fi,x)
-      push!(evals,fx)
-    end
-  end
-  ArrayBlock(evals)
-end
-
-function Arrays.evaluate!(c,f::MultiFieldFEFunction,point_to_x::AbstractVector{<:Point})
-  flag,cache = c
-  evals = []
-  if flag
-    cache1,cache2 = cache
-    @check length(cache2) == num_fields(f) "Wrong cache"
-    cell_map = last(cache1)
-    ncells = length(cell_map)
-    x_to_cell(x) = CellData._point_to_cell!(cache1,x)
-    point_to_cell = map(x_to_cell,point_to_x)
-    cell_to_points,point_to_lpoint = make_inverse_table(point_to_cell,ncells)
-    cell_to_xs = lazy_map(Broadcasting(Reindex(point_to_x)),cell_to_points)
-    for (fi,ci2) in zip(f,cache2)
-      f₀ = last(ci2)
-      @check fi === f₀ "Wrong cache"
-      cell_to_f = get_array(fi)
-      cell_to_fxs = lazy_map(evaluate,cell_to_f,cell_to_xs)
-      point_to_fxs = lazy_map(Reindex(cell_to_fxs),point_to_cell)
-      point_to_fx = lazy_map(getindex,point_to_fxs,point_to_lpoint)
-      push!(evals,collect(point_to_fx))
-    end
-  else
-    for (fi,ci) in zip(f,cache)
-      fx = evaluate!(ci,fi,x)
-      push!(evals,fx)
-    end
-  end
-  ArrayBlock(evals)
 end
 
 """
@@ -274,7 +279,6 @@ function dataset(a::AbstractArray{T}) where T
 end
 
 function dataset(a::AbstractArray{<:Point{D}}) where D
-  @notimplementedif !isbitstype(T)
   data = zeros(TData,D,size(a,1),size(a,2))
   @inbounds for k in axes(a,2), i in axes(a,1)
     aik = a[i,k]
@@ -314,10 +318,18 @@ function dataset(a::Tuple{Vararg{AbstractArray}})
   return data
 end
 
+dataset(a::ArrayBlock) = vcat(map(dataset,a.array)...)
+
 # utils
 
 get_interp(a) = @abstractmethod
 get_interp(a::AbstractArray) = a
+
+function get_interp(a::ArrayBlock)
+  @notimplementedif !all(a.touched)
+  array = map(get_interp,a.array)
+  ArrayBlock(array,a.touched)
+end
 
 function get_interp(a::AbstractArray{A}) where {T<:Number,A<:ParamBlock{T}}
   item = first(a)

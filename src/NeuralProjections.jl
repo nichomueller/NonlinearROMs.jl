@@ -303,16 +303,16 @@ function get_diri_values(space::FESpace)
   _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
 end
 
-abstract type NeuralProjection <: Function end
+abstract type NeuralProjection end
 
 project(a::NeuralProjection,data) = @notimplemented
 interpolate(a::NeuralProjection,data) = @notimplemented
 
 function project(a::NeuralProjection,data::AbstractData)
   D,N,K = size(data)
-  mat = reshape(data,D*N,K)
-  amat = _project(a,mat)
-  TData.(reshape(amat,D,:,K))
+  mat = reshape(permutedims(data,(2,1,3)),N,D*K)
+  amat = TData.(_project(a,mat))
+  permutedims(reshape(amat,:,D,K),(2,1,3))
 end
 
 function interpolate(a::NeuralProjection,data::AbstractData)
@@ -358,10 +358,10 @@ end
 
 const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection{A,B,<:AbstractParamMatrix,D}
 
-_project(a::LinearProjection,x) = _p_apply(a,x) + a.dirichlet
+_project(a::LinearProjection,x) = _p_apply(a.projection,x) + a.dirichlet
 
 function _interpolate(a::LinearProjection,x)
-  Px = _p_apply(a,x) |> ConsecutiveParamArray
+  Px = _p_apply(a.projection,x) |> ConsecutiveParamArray
   FEFunction(a.space,Px)
 end
 
@@ -377,6 +377,38 @@ function Base.:∘(a::LinearProjection,b::LinearProjection)
   LinearProjection(a.space,b.points,P,d)
 end
 
+function Projection(space::MultiFieldFESpace,points::EvaluationPoints)
+  P,diri = map(space) do f
+    P = build_projection(f,points)
+    diri = get_diri_values(f)
+    P,diri
+  end |> tuple_of_arrays
+  LinearProjection(space,points,P,diri)
+end
+
+function L2Projection(space::MultiFieldFESpace,points::EvaluationPoints)
+  P,diri = map(space) do f
+    M = assemble_lumped_mass(f)
+    P = build_projection(f,points)
+    diri = get_diri_values(f)
+    M \ Matrix(P),diri
+  end |> tuple_of_arrays
+  LinearProjection(space,points,P,diri)
+end
+
+const MulfiFieldLinearProjection{B<:EvaluationPoints,C<:AbstractMatrix,D} = LinearProjection{<:MultiFieldFESpace,B,C,D}
+
+function _interpolate(a::MulfiFieldLinearProjection,x)
+  blocks = SingleFieldFEFunction[]
+  px = ConsecutiveParamArray(x)
+  for (field,f) in enumerate(a.space)
+    fvi = restrict_to_field(a.space,px,field)
+    uhi = interpolate!(object,fvi,f)
+    push!(blocks,uhi)
+  end
+  MultiFieldFEFunction(free_values,fe,blocks)
+end
+
 # losses
 
 traceable(a::NeuralProjection) = a 
@@ -387,7 +419,7 @@ struct TraceableProjection{A,B} <: NeuralProjection
   dirichlet::B
 end
 
-_project(a::TraceableProjection,x) = _p_apply(a,x) + a.dirichlet
+_project(a::TraceableProjection,x) = _p_apply(a.projection,x) + a.dirichlet
 
 struct LossCache{A<:AbstractVector,B<:AbstractVector}
   rows::A
@@ -635,15 +667,23 @@ function assemble_lumped_mass(V::SingleFieldFESpace)
   spdiagm(dfull)
 end
 
-function _p_apply(a::LinearProjection,x::AbstractMatrix)
-  a.projection * x
+function _p_apply(P,x::AbstractData)
+  @abstractmethod
 end
 
-function _p_apply(a::ParamLinearProjection,x::AbstractMatrix)
-  @check size(x,2) == param_length(a.projection)
-  data = zeros(eltype(x),innersize(a.projection,1),size(x,2))
+function _p_apply(P::AbstractMatrix,x::AbstractData)
+  P * x
+end
+
+function _p_apply(P::AbstractParamMatrix,x::AbstractData)
+  @check size(x,2) == param_length(P)
+  data = zeros(eltype(x),innersize(P,1),size(x,2))
   @inbounds @views for l in axes(x,2)
-    mul!(data[:,l],param_getindex(a.projection,l),x[:,l])
+    mul!(data[:,l],param_getindex(P,l),x[:,l])
   end
   data
+end
+
+function _p_apply(a::AbstractArray{<:AbstractMatrix},x::AbstractData)
+  @notimplemented "Avoid using a projection to a MultiFieldFESpace in a loss function"
 end
