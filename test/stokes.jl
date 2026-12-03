@@ -2,8 +2,8 @@ using DrWatson
 using Gridap
 using GridapROMs
 using GridapROMs.RBSteady
-using Lux
 using NonlinearROMs
+using Test
 
 pdomain = (1,10,-1,5,1,2)
 pspace = ParamSpace(pdomain)
@@ -54,57 +54,48 @@ uhμ = solve(fesolver,feop,μ)
 points = EvaluationPoints(test_p)
 loss_proj = Projection(test_p,points)
 loss = ProjectionLoss(test_p;loss_proj)
+out_projection = Projection(trial(μ),points)
 
 features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
 
-graph = build_graph(points;radius=1/N)
-meas2 = InducedMeasure(graph;coord_dims=2)
-model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
-solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
-op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
-pred2 = solve(solver2,op2,features(μ),points)
-pred2_uhμ = interpolate(out_projection(μ),pred2)
+@testset "Poisson: Gridap-based kernel measure (FE quadrature/mass matrix)" begin
+  meas1 = InducedMeasure(test)
+  model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
+  solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
+  op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
+  pred1 = solve(solver1,op1,features(μ),points)
 
-input = features(μ_train)
-output = uhμ_train
-# data,stats = NonlinearROMs.fetch_data_and_stats(solver2,input,output,points)
+  @test size(pred1) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred1)
 
-# in_data = NonlinearROMs.fetch_input(solver2,input,points)
-# feats = discretise(input,points)
-indata = discretise(input,points)
-tgdata = discretise(output,points)
-loss
+  pred1_uhμ = interpolate(out_projection(μ),pred1)
+  visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gridap")
+end
 
-STOP
-# # NO setup
+@testset "Poisson: GNO (radius graph)" begin
+  graph = build_graph(points;radius=1/N)
+  meas2 = InducedMeasure(graph;coord_dims=2)
+  model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
+  solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
+  op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
+  pred2 = solve(solver2,op2,features(μ),points)
 
-# dir = datadir("stokes")
+  @test size(pred2) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred2)
 
-# points = EvaluationPoints(test_p)
-# loss_proj = Projection(test_p,points)
-# loss = ProjectionLoss(test_p;loss_proj)
+  pred2_uhμ = interpolate(out_projection(μ),pred2)
+  visualise(dir,uhμ,pred2_uhμ;variable_name="uh_gno")
+end
 
-# features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
-# input_space(μ) = InputSpace(x,features(μ))
-# output_space = OutputSpace(uhμ_train)
+@testset "Poisson: FNO (spectral kernel)" begin
+  model3 = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
+  solver3 = NeuralSolver(model3;epochs=200,loss,print_every=50)
+  op3 = neural_operator(solver3,features(μ_train),uhμ_train,points)
+  pred3 = solve(solver3,op3,features(μ),points)
 
-# # test 1: Gridap-based spaces
+  @test size(pred3) == (1,NonlinearROMs.num_points(points),1)
+  @test all(isfinite,pred3)
 
-# fspace = FunctionSpace(test)
-# fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-# solver = NeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
-# op = neural_operator(solver,input_space(μ_train),output_space)
-# pred_uμ = solve(solver,op,input_space(μ))
-# pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-# visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")
-
-# # test 2: GNOs
-
-# mesh_size = 1/(2*N)
-# gspace = GraphInducedSpace(test;radius=mesh_size)
-# gmodel = KernelNeuralModel(gspace;hidden_layers=(16,16),activation=tanh)
-# solver = NeuralSolver(gmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
-# op = neural_operator(solver,input_space(μ_train),output_space)
-# pred_uμ = solve(solver,op,input_space(μ))
-# pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-# visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
+  pred3_uhμ = interpolate(out_projection(μ),pred3)
+  visualise(dir,uhμ,pred3_uhμ;variable_name="uh_fno")
+end

@@ -296,8 +296,9 @@ function get_diri_values(space::FESpace)
   ndofs = num_dofs(space)
   nfdofs = num_free_dofs(space)
   dv = get_dirichlet_values(space)
-  nfdofs == ndofs && return dv
   diri_vals = similar(dv,ndofs)
+  fill!(diri_vals,zero(eltype(dv)))
+  nfdofs == ndofs && return diri_vals
   cellids = get_cell_dof_ids(space)
   cache = array_cache(cellids)
   _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
@@ -336,7 +337,7 @@ _interpolate(::NoProjection,x) = x
 Base.:∘(a::NoProjection,b::NeuralProjection) = b
 Base.:∘(a::NeuralProjection,b::NoProjection) = a
 
-struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C<:AbstractMatrix,D} <: NeuralProjection
+struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C,D} <: NeuralProjection
   space::A
   points::B
   projection::C
@@ -358,7 +359,7 @@ end
 
 const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection{A,B,<:AbstractParamMatrix,D}
 
-_project(a::LinearProjection,x) = _p_apply(a.projection,x) + a.dirichlet
+_project(a::LinearProjection,x) = _p_apply(a.projection,x) .+ a.dirichlet
 
 function _interpolate(a::LinearProjection,x)
   Px = _p_apply(a.projection,x) |> ConsecutiveParamArray
@@ -372,7 +373,7 @@ function Base.:∘(a::LinearProjection,b::LinearProjection)
   change_basis = Pa2a * Pb2a # ndofs_a x ndofs_b
 
   P = change_basis * Pb2b
-  d = change_basis * b.dirichlet + a.dirichlet
+  d = change_basis * b.dirichlet .+ a.dirichlet
   
   LinearProjection(a.space,b.points,P,d)
 end
@@ -419,7 +420,7 @@ struct TraceableProjection{A,B} <: NeuralProjection
   dirichlet::B
 end
 
-_project(a::TraceableProjection,x) = _p_apply(a.projection,x) + a.dirichlet
+_project(a::TraceableProjection,x) = _p_apply(a.projection,x) .+ a.dirichlet
 
 struct LossCache{A<:AbstractVector,B<:AbstractVector}
   rows::A
@@ -667,15 +668,15 @@ function assemble_lumped_mass(V::SingleFieldFESpace)
   spdiagm(dfull)
 end
 
-function _p_apply(P,x::AbstractData)
+function _p_apply(P,x::AbstractMatrix)
   @abstractmethod
 end
 
-function _p_apply(P::AbstractMatrix,x::AbstractData)
+function _p_apply(P::AbstractMatrix,x::AbstractMatrix)
   P * x
 end
 
-function _p_apply(P::AbstractParamMatrix,x::AbstractData)
+function _p_apply(P::AbstractParamMatrix,x::AbstractMatrix)
   @check size(x,2) == param_length(P)
   data = zeros(eltype(x),innersize(P,1),size(x,2))
   @inbounds @views for l in axes(x,2)
