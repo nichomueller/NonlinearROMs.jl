@@ -60,7 +60,7 @@ features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
 
 @testset "Poisson: GNO (radius graph)" begin
   graph = build_graph(points;radius=1/N)
-  meas2 = InducedMeasure(graph;coord_dims=2)
+  meas2 = InducedMeasure(graph)
   model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
   solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
   op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)

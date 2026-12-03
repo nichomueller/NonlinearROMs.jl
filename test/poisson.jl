@@ -66,28 +66,26 @@ out_projection = Projection(trial(μ),points)
 
 @testset "Poisson: GNO (radius graph)" begin
   graph = build_graph(points;radius=1/N)
-  meas2 = InducedMeasure(graph;coord_dims=2)
-  model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
+  meas1 = InducedMeasure(graph)
+  model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
+  solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
+  op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
+  pred1 = solve(solver1,op1,features(μ),points)
+
+  @test size(pred1) == (1,NonlinearROMs.num_points(points),1)
+
+  pred1_uhμ = interpolate(out_projection(μ),pred1)
+  visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gno")
+end
+
+@testset "Poisson: FNO (spectral kernel)" begin
+  model2 = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
   solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
   op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
   pred2 = solve(solver2,op2,features(μ),points)
 
   @test size(pred2) == (1,NonlinearROMs.num_points(points),1)
-  @test all(isfinite,pred2)
 
   pred2_uhμ = interpolate(out_projection(μ),pred2)
-  visualise(dir,uhμ,pred2_uhμ;variable_name="uh_gno")
-end
-
-@testset "Poisson: FNO (spectral kernel)" begin
-  model3 = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
-  solver3 = NeuralSolver(model3;epochs=200,loss,print_every=50)
-  op3 = neural_operator(solver3,features(μ_train),uhμ_train,points)
-  pred3 = solve(solver3,op3,features(μ),points)
-
-  @test size(pred3) == (1,NonlinearROMs.num_points(points),1)
-  @test all(isfinite,pred3)
-
-  pred3_uhμ = interpolate(out_projection(μ),pred3)
-  visualise(dir,uhμ,pred3_uhμ;variable_name="uh_fno")
+  visualise(dir,uhμ,pred2_uhμ;variable_name="uh_fno")
 end

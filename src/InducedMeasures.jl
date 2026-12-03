@@ -73,34 +73,23 @@ end
       rule::A
       weights::B
       metadata::C
-      coord_dims::Int
     end
-
-`coord_dims` is the dimension of the point cloud the measure was built on
-(e.g. `2` for a 2D mesh/point cloud) — the measure itself (a mass matrix or
-a radius graph) carries no coordinate information once built, so this has
-to be threaded through at construction time (see [`_coord_dims`](@ref)).
 """
-struct InducedMeasure{A<:MPRule,B,C}
+struct InducedMeasure{A<:MPRule,B,C<:GraphCache}
   rule::A
   weights::B
   metadata::C
-  coord_dims::Int
 end
 
-function InducedMeasure(rule::MPRule,weights::AbstractArray;coord_dims::Int=0)
-  InducedMeasure(rule,weights,nothing,coord_dims)
-end
-
-function InducedMeasure(rule::MPRule,graph::AbstractGraph;coord_dims::Int=0)
+function InducedMeasure(rule::MPRule,graph::AbstractGraph)
   metadata = GraphCache(graph)
   weights = compute_weights(metadata)
-  InducedMeasure(rule,weights,metadata,coord_dims)
+  InducedMeasure(rule,weights,metadata)
 end
 
-function InducedMeasure(rule::MPRule,args...;coord_dims::Int=0)
-  weights = compute_weights(args...)
-  InducedMeasure(rule,weights;coord_dims)
+function InducedMeasure(rule::MPRule,args...;kwargs...)
+  graph = build_graph(args...;kwargs...)
+  InducedMeasure(rule,graph)
 end
 
 function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
@@ -109,7 +98,7 @@ end
 
 get_weights(meas::InducedMeasure) = meas.weights
 get_message_rule(meas::InducedMeasure) = meas.rule
-get_coord_dims(meas::InducedMeasure) = meas.coord_dims
+get_coord_dims(meas::InducedMeasure) = dimension(meas.metadata.graph)
 
 function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"

@@ -54,7 +54,7 @@ points = EvaluationPoints(test)
   loss = ProjectionLoss(test_loss;loss_proj)
 
   graph = build_graph(points;radius=1/N)
-  meas = InducedMeasure(graph;coord_dims=2)
+  meas = InducedMeasure(graph)
   model1 = KernelNeuralModel(meas;hidden_layers=(8,8),activation=tanh)
   solver1 = NeuralSolver(model1;epochs=20,loss,print_every=10)
   op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
@@ -75,7 +75,7 @@ end
   @test NonlinearROMs.num_points(qpoints) == 36*4  # 6x6 cells, 2x2 Gauss points each
 
   graph = build_graph(qpoints;radius=1/N)
-  meas = InducedMeasure(graph;coord_dims=2)
+  meas = InducedMeasure(graph)
   model1 = KernelNeuralModel(meas;hidden_layers=(8,8),activation=tanh)
   solver1 = NeuralSolver(model1;epochs=10,print_every=5)  # plain MSE, no projection
   op1 = neural_operator(solver1,features(μ_train),uhμ_train,qpoints)

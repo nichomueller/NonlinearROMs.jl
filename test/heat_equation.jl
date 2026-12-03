@@ -82,7 +82,7 @@ loss = ProjectionLoss(test;loss_proj)
 
 @testset "Heat equation: rollout training on a radius graph (GNO)" begin
   graph = build_graph(points;radius=1/N)
-  meas = InducedMeasure(graph;coord_dims=2)
+  meas = InducedMeasure(graph)
   gmodel = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
   solver = RolloutNeuralSolver(gmodel;epochs=100,loss,print_every=25)
 

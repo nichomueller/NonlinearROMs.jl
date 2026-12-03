@@ -1,10 +1,13 @@
-struct LossCache{A<:AbstractVector,B<:AbstractVector}
+abstract type LossCache end
+
+struct EnergyLossCache{A<:AbstractVector,B<:AbstractVector} <: LossCache
   rows::A
   cols::A
   vals::B
 end
 
-function LossCache(X::AbstractMatrix) 
+function LossCache(space::FESpace;style=H1())
+  X = RBSteady._assemble_operator(style,space,space)
   rows,cols,vals = findnz(X)
   LossCache(rows,cols,vals)
 end
@@ -52,17 +55,16 @@ end
 
 function ProjectionLoss(
   space::FESpace;
-  style=H1(),
   loss_proj::NeuralProjection=Projection(),
-  neural_proj::NeuralProjection=Projection()
+  neural_proj::NeuralProjection=Projection(),
+  kwargs...
   )
 
   if isa(loss_proj,LinearProjection)
     @check space === loss_proj.space
   end
   neural_loss_proj = loss_proj ∘ neural_proj
-  X = RBSteady._assemble_operator(style,space,space)
-  metadata = LossCache(X)
+  metadata = LossCache(space;kwargs...)
   ProjectionLoss(loss_proj,neural_loss_proj,metadata)
 end
 

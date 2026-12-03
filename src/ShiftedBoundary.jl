@@ -226,14 +226,6 @@ for op in (:pless,:plesseq,:pg,:pgeq,:peq,:pneq,:papprox,:pplus,:pminus,:ptimes,
       TrivialParamBlock([$op(α,A.data),A.plength])
     end
 
-    function ($op)(f::TrivialParamFunction,α::Number)
-      x -> $op(f.fun(f.args...)(x),α)
-    end
-
-    function ($op)(α::Number,f::TrivialParamFunction)
-      x -> $op(α,f.fun(f.args...)(x))
-    end
-
     function ($op)(f::ParamFunction,α::Number)
       _fun(μ) = x -> $op(f.fun(μ)(x),α)
       ParamFunction(_fun,f.params)
@@ -264,10 +256,6 @@ end
 
 function pnorm(A::TrivialParamBlock)
   TrivialParamBlock([pnorm(A.data),A.plength])
-end
-
-function pnorm(f::TrivialParamFunction)
-  x -> pnorm(f.fun(f.args...)(x))
 end
 
 function pnorm(f::ParamFunction)

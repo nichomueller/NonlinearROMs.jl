@@ -1,5 +1,5 @@
 """
-    abstract type AbstractGraph end
+    abstract type AbstractGraph{D} end
 
 A directed graph given purely as parallel edge-index arrays (no vertex
 mutation, no adjacency lists): everything downstream (`GraphCache`,
@@ -11,14 +11,16 @@ counts, so that is the entire interface. Concrete subtypes implement
 `outneighbors`/`inneighbors`, `out_weights`/`in_weights` are generic on top
 of those.
 """
-abstract type AbstractGraph end
+abstract type AbstractGraph{D} end
 
+dimension(g::AbstractGraph{D}) where D = D
 num_src_vertices(g::AbstractGraph) = @abstractmethod
 num_dst_vertices(g::AbstractGraph) = @abstractmethod
 num_edges(g::AbstractGraph) = @abstractmethod
 get_src_ids(g::AbstractGraph) = @abstractmethod
 get_dst_ids(g::AbstractGraph) = @abstractmethod
 get_edge_weights(g::AbstractGraph) = @abstractmethod
+induced_subgraph(g::AbstractGraph,indices) = @abstractmethod
 
 """
     num_vertices(g::AbstractGraph)
@@ -59,7 +61,7 @@ out_weights(g::AbstractGraph,s::Integer) = get_edge_weights(g)[findall(==(s),get
 in_weights(g::AbstractGraph,d::Integer) = get_edge_weights(g)[findall(==(d),get_dst_ids(g))]
 
 """
-    struct WeightedGraph{Ti<:Integer,Tv<:Real} <: AbstractGraph
+    struct WeightedGraph{D,Ti<:Integer,Tv<:Real} <: AbstractGraph{D}
       src_ids::Vector{Ti}
       dst_ids::Vector{Ti}
       weights::Vector{Tv}
@@ -74,12 +76,21 @@ sets) are kept explicitly rather than inferred from
 would otherwise be silently dropped from the vertex count. Built by
 [`build_graph`](@ref).
 """
-struct WeightedGraph{Ti<:Integer,Tv<:Real} <: AbstractGraph
+struct WeightedGraph{D,Ti<:Integer,Tv<:Real} <: AbstractGraph{D}
   src_ids::Vector{Ti}
   dst_ids::Vector{Ti}
   weights::Vector{Tv}
   n_src::Ti
   n_dst::Ti
+  function WeightedGraph{D}(
+    src_ids::Vector{Ti},
+    dst_ids::Vector{Ti},
+    weights::Vector{Tv},
+    n_src::Ti,
+    n_dst::Ti
+    ) where {D,Ti<:Integer,Tv<:Real}
+    new{D,Ti,Tv}(src_ids,dst_ids,weights,n_src,n_dst)
+  end
 end
 
 num_src_vertices(g::WeightedGraph) = g.n_src
@@ -89,7 +100,9 @@ get_src_ids(g::WeightedGraph) = g.src_ids
 get_dst_ids(g::WeightedGraph) = g.dst_ids
 get_edge_weights(g::WeightedGraph) = g.weights
 
-Base.copy(g::WeightedGraph) = WeightedGraph(copy(g.src_ids),copy(g.dst_ids),copy(g.weights),g.n_src,g.n_dst)
+function Base.copy(g::WeightedGraph{D}) where D
+  WeightedGraph{D}(copy(g.src_ids),copy(g.dst_ids),copy(g.weights),g.n_src,g.n_dst)
+end
 
 """
     struct NystromSubgraph{A<:AbstractGraph,B<:AbstractVector{<:Integer}} <: AbstractGraph
@@ -101,7 +114,7 @@ Base.copy(g::WeightedGraph) = WeightedGraph(copy(g.src_ids),copy(g.dst_ids),copy
 landmark subsample), `vertex_map[i]` the original vertex id of its `i`-th
 vertex.
 """
-struct NystromSubgraph{A<:AbstractGraph,B<:AbstractVector{<:Integer}} <: AbstractGraph
+struct NystromSubgraph{D,A<:AbstractGraph{D},B<:AbstractVector{<:Integer}} <: AbstractGraph{D}
   graph::A
   vertex_map::B
 end
@@ -135,7 +148,7 @@ The subgraph induced by `indices` (a self graph only, i.e.
 endpoints are both in `indices`, relabelled onto `1:length(indices)`.
 `vertex_map[i]` is the original id of the new vertex `i`.
 """
-function induced_subgraph(g::AbstractGraph,indices::AbstractVector{<:Integer})
+function induced_subgraph(g::WeightedGraph{D},indices::AbstractVector{<:Integer}) where D
   allunique(indices) || throw(ArgumentError("Vertices in subgraph list must be unique"))
   num_vertices(g) # self-graph check
 
@@ -156,7 +169,7 @@ function induced_subgraph(g::AbstractGraph,indices::AbstractVector{<:Integer})
   end
 
   m = length(vertex_map)
-  WeightedGraph(I,J,W,m,m),vertex_map
+  WeightedGraph{D}(I,J,W,m,m),vertex_map
 end
 
 # utils
@@ -203,5 +216,5 @@ function build_graph(
     end
   end
 
-  WeightedGraph(I,J,W,length(in_coords),length(out_coords))
+  WeightedGraph{D}(I,J,W,length(in_coords),length(out_coords))
 end
