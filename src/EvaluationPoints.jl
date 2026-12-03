@@ -1,4 +1,4 @@
-# TODO: add to GridapROMs
+# TODO: add to Gridap/GridapROMs
 function Arrays.return_cache(k::Function,f::ParamBlock,x)
   fi = testitem(f)
   li = return_cache(k,fi,x)
@@ -17,6 +17,91 @@ function Arrays.evaluate!(cache,k::Function,f::ParamBlock,x)
     g.data[i] = evaluate!(l[i],k,param_getindex(f,i),x)
   end
   g
+end
+
+function Arrays.return_cache(a::Interpolable{<:MultiFieldFEFunction},x::Point)
+  f = a.uh
+  trian = get_triangulation(first(f))
+  cache1 = CellData._point_to_cell_cache(a.searchmethod,trian)
+
+  cache2 = ()
+  for fi in f
+    cell_f = get_array(fi)
+    cell_f_cache = array_cache(cell_f)
+    cf = testitem(cell_f)
+    f_cache = return_cache(cf,x)
+    cache2 = (cache2...,cell_f_cache,f_cache,cell_f,fi)
+  end
+
+  return cache1,cache2
+end
+
+function Arrays.return_cache(f::MultiFieldFEFunction,x::Point)
+  trian = get_triangulation(first(f))
+  flag = all(get_triangulation(fi) === trian for fi in f)
+  if all(get_triangulation(fi) === trian for fi in f)
+    cache = return_cache(Interpolable(f),x)
+  else
+    cache = ()
+    for fi in f
+      cachei = return_cache(Interpolable(fi),x)
+      cache = (cache...,cachei)
+    end
+  end
+  return flag,cache
+end
+
+function Arrays.evaluate!(c,f::MultiFieldFEFunction,x::Point)
+  flag,cache = c
+  evals = []
+  if flag
+    cache1,cache2 = cache
+    cell = CellData._point_to_cell!(cache1,x)
+    @check length(cache2) == num_fields(f) "Wrong cache"
+    for (fi,ci2) in zip(f,cache2)
+      cell_f_cache,f_cache,cell_f,f₀ = ci2
+      @check fi === f₀ "Wrong cache"
+      cf = getindex!(cell_f_cache,cell_f,cell)
+      fx = evaluate!(f_cache,cf,x)
+      push!(evals,fx)
+    end
+  else
+    for (fi,ci) in zip(f,cache)
+      fx = evaluate!(ci,fi,x)
+      push!(evals,fx)
+    end
+  end
+  ArrayBlock(evals)
+end
+
+function Arrays.evaluate!(c,f::MultiFieldFEFunction,point_to_x::AbstractVector{<:Point})
+  flag,cache = c
+  evals = []
+  if flag
+    cache1,cache2 = cache
+    @check length(cache2) == num_fields(f) "Wrong cache"
+    cell_map = last(cache1)
+    ncells = length(cell_map)
+    x_to_cell(x) = CellData._point_to_cell!(cache1,x)
+    point_to_cell = map(x_to_cell,point_to_x)
+    cell_to_points,point_to_lpoint = make_inverse_table(point_to_cell,ncells)
+    cell_to_xs = lazy_map(Broadcasting(Reindex(point_to_x)),cell_to_points)
+    for (fi,ci2) in zip(f,cache2)
+      f₀ = last(ci2)
+      @check fi === f₀ "Wrong cache"
+      cell_to_f = get_array(fi)
+      cell_to_fxs = lazy_map(evaluate,cell_to_f,cell_to_xs)
+      point_to_fxs = lazy_map(Reindex(cell_to_fxs),point_to_cell)
+      point_to_fx = lazy_map(getindex,point_to_fxs,point_to_lpoint)
+      push!(evals,collect(point_to_fx))
+    end
+  else
+    for (fi,ci) in zip(f,cache)
+      fx = evaluate!(ci,fi,x)
+      push!(evals,fx)
+    end
+  end
+  ArrayBlock(evals)
 end
 
 """
@@ -86,8 +171,8 @@ NodalPoints(V::FESpace) = NodalPoints(get_triangulation(V))
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 
 # evaluating a CellField at arbitrary points requires a cell search
-interp(a::CellField,x::NodalPoints) = a(x.points)
-interp(a::Function,x::NodalPoints) = map(a,x.points)
+interp(a::CellField,x::NodalPoints) = get_interp(a(x.points))
+interp(a::Function,x::NodalPoints) = get_interp(lazy_map(Broadcasting(a),x.points))
 interp(b::FeatureBundle,x::NodalPoints) = map(a ->interp(a,x),b.bundle)
 
 get_points(x::NodalPoints) = x.points
@@ -215,7 +300,7 @@ function dataset(a::Tuple{Vararg{AbstractArray}})
   end
   length_to_ptrs!(offsets)
   D = offsets[end]-1
-  data = zeros(TData,D,N,1)
+  data = zeros(TData,D,N,K)
   @inbounds for (j,aj) in enumerate(a)
     pini = offsets[j]
     pend = offsets[j+1]-1

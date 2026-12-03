@@ -288,7 +288,7 @@ function Algebra.solve(
   points::EvaluationPoints
   )
 
-  ic = copy(discretise(initial_output,points))
+  ic = discretise(initial_output,points)
   normalise!(ic,op.stats)
   data = fetch_data_from_stats(solver,input,points,op.stats)
   output = rollout(op,data,ic)
@@ -339,12 +339,8 @@ merge_data(solver::NeuralSolver,args...) = merge_data(get_formatter(solver),args
 
 function fetch_input(solver::NeuralSolver,input,points::EvaluationPoints)
   features = discretise(input,points)
-  coords = repeat(dataset(points),1,1,num_samples(features))
-  fetched = fetch_data(solver,(coords=coords,features=features))
-  (
-    coords = isnothing(fetched.coords) ? nothing : copy(fetched.coords),
-    features = isnothing(fetched.features) ? nothing : copy(fetched.features)
-  )
+  coords = dataset(points;K=num_samples(features))
+  fetch_data(solver,(coords=coords,features=features))
 end
 
 function fetch_data_and_stats(
@@ -354,7 +350,7 @@ function fetch_data_and_stats(
   )
 
   in_data = fetch_input(solver,input,points)
-  out_data = copy(fetch_data(solver,discretise(output,points)))
+  out_data = fetch_data(solver,discretise(output,points))
   stats = fetch_stats(solver,(in_data,out_data))
   data = (input=merge_data(solver,in_data),output=out_data)
   return data,stats
@@ -378,7 +374,7 @@ function fetch_data_and_stats(
 
   stats = old_op.stats
   in_data = fetch_input(solver,input,points)
-  out_data = copy(fetch_data(solver,discretise(output,points)))
+  out_data = fetch_data(solver,discretise(output,points))
   normalise!(in_data,stats)
   normalise!(out_data,stats)
   data = (input=merge_data(solver,in_data),output=out_data)

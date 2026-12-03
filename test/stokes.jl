@@ -51,32 +51,81 @@ uhμ_train = solve(fesolver,feop,μ_train)
 μ = realisation(pspace;nparams=1)
 uhμ = solve(fesolver,feop,μ)
 
-# NO setup
+points = EvaluationPoints(test_p)
+loss_proj = Projection(test_p,points)
+loss = ProjectionLoss(test_p;loss_proj)
 
-dir = datadir("stokes")
-
-x = get_coords(test)
 features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
-input_space(μ) = InputSpace(x,features(μ))
-output_space = OutputSpace(uhμ_train)
 
-# test 1: Gridap-based spaces
+graph = build_graph(points;radius=1/N)
+meas2 = InducedMeasure(graph;coord_dims=2)
+model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
+solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
+op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
+pred2 = solve(solver2,op2,features(μ),points)
+pred2_uhμ = interpolate(out_projection(μ),pred2)
 
-fspace = FunctionSpace(test)
-fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ))
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")
+input = features(μ_train)
+output = uhμ_train
+# data,stats = NonlinearROMs.fetch_data_and_stats(solver2,input,output,points)
 
-# test 2: GNOs
+# in_data = NonlinearROMs.fetch_input(solver2,input,points)
+# feats = discretise(input,points)
+vals = NonlinearROMs.interp(input,points)
+NonlinearROMs.dataset(vals)
+N = size(first(a),1)
+K = size(first(a),2)
+offsets = zeros(Int16,1+length(a))
+@inbounds for (j,aj) in enumerate(a)
+  @check size(aj,1) == N "All bundle functions must share the same number of points and parameters"
+  @check size(aj,2) == K "All bundle functions must share the same number of points and parameters"
+  T = eltype(aj)
+  offsets[j+1] = num_indep_components(T)
+end
+length_to_ptrs!(offsets)
+D = offsets[end]-1
+data = zeros(TData,D,N,1)
+@inbounds for (j,aj) in enumerate(a)
+  pini = offsets[j]
+  pend = offsets[j+1]-1
+  for k in 1:K, i in 1:N
+    aj_ik = aj[i,k]
+    for (lp,p) in enumerate(pini:pend)
+      data[p,i,k] = _component(aj_ik,lp)
+    end
+  end
+end
 
-mesh_size = 1/(2*N)
-gspace = GraphInducedSpace(test;radius=mesh_size)
-gmodel = KernelNeuralModel(gspace;hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(gmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
-pred_uμ = solve(solver,op,input_space(μ))
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
+STOP
+# # NO setup
+
+# dir = datadir("stokes")
+
+# points = EvaluationPoints(test_p)
+# loss_proj = Projection(test_p,points)
+# loss = ProjectionLoss(test_p;loss_proj)
+
+# features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
+# input_space(μ) = InputSpace(x,features(μ))
+# output_space = OutputSpace(uhμ_train)
+
+# # test 1: Gridap-based spaces
+
+# fspace = FunctionSpace(test)
+# fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
+# solver = NeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
+# op = neural_operator(solver,input_space(μ_train),output_space)
+# pred_uμ = solve(solver,op,input_space(μ))
+# pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
+# visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")
+
+# # test 2: GNOs
+
+# mesh_size = 1/(2*N)
+# gspace = GraphInducedSpace(test;radius=mesh_size)
+# gmodel = KernelNeuralModel(gspace;hidden_layers=(16,16),activation=tanh)
+# solver = NeuralSolver(gmodel;epochs=200,loss=ProjectionLoss(BlockNorm((H1(),L2())),fspace),print_every=50)
+# op = neural_operator(solver,input_space(μ_train),output_space)
+# pred_uμ = solve(solver,op,input_space(μ))
+# pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
+# visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")

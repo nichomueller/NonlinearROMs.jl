@@ -62,10 +62,7 @@ points = EvaluationPoints(test)
 # test/projections.jl, "loss on a finer mesh than the training points".
 loss_proj = L2Projection(test,points)
 loss = ProjectionLoss(test;loss_proj)
-
-# `trial(μr)` bakes in μr's own Dirichlet data (g(μr)): the output projection
-# has to be rebuilt per realisation (training vs. held-out), not shared.
-out_projection(μr) = Projection(trial(μr),points)
+out_projection = Projection(trial(μ),points)
 
 @testset "Poisson: Gridap-based kernel measure (FE quadrature/mass matrix)" begin
   meas1 = InducedMeasure(test)

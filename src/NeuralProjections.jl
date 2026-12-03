@@ -150,6 +150,50 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
+function build_projection(space::FESpace,points::EvaluationPoints,shift::CellField)
+  celldofs = get_fe_dof_basis(space)
+  projbasis = IndicatorBasis(celldofs)
+  projids = EvaluationPointsIds(points,celldofs)
+
+  xref = get_cell_dof_points(celldofs)
+  xphys = change_domain(xref,PhysicalDomain())
+
+  cellrows = get_cell_dof_ids(space)
+  cellcols = lazy_map(evaluate,projids,get_data(xphys))
+  cellvals = lazy_map(DofEvaluationMap(),get_data(celldofs),projbasis)
+  shifted_cellvals = lazy_map(Broadcasting(*),cellvals,get_data(shift))
+  
+  cachei = array_cache(cellrows)
+  cachej = array_cache(cellcols)
+  cachev = array_cache(shifted_cellvals)
+
+  m = num_dofs(space)
+  mf = num_free_dofs(space)
+  n = num_ids(projids)
+  pl = param_length(testitem(shifted_cellvals))
+  I = Int[]
+  J = Int[]
+  V = T[]
+  for cell in eachindex(shifted_cellvals)
+    rows = getindex!(cachei,cellrows,cell)
+    cols = getindex!(cachej,cellcols,cell)
+    vals = getindex!(cachev,shifted_cellvals,cell)
+    nids = (length(rows),length(cols))
+    for ij in CartesianIndices(nids)
+      i,j = Tuple(ij)
+      (cols[j] == 0 || iszero(vals[i,j])) && continue
+      push!(I,_to_mf_dof(rows[i],mf))
+      push!(J,cols[j])
+      for l in 1:pl
+        push!(V,param_getindex(vals[i,j],l))
+      end
+    end
+  end
+
+  pV = ConsecutiveParamArray(reshape(V,pl,:)')
+  return sparse(I,J,pV,m,n,(a,b)->a) # keep only one contribution
+end
+
 # evaluation matrix: space DoFs → values at evaluation points
 
 function build_evaluation(space::FESpace,points::EvaluationPoints)
@@ -196,6 +240,54 @@ function build_evaluation(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n)
 end
 
+function build_evaluation(space::FESpace,points::EvaluationPoints,shift::CellField)
+  T = eltype2(get_vector_type(space))
+  trian = get_triangulation(space)
+  basis = get_fe_basis(space)
+  celldofs = get_fe_dof_basis(space)
+  cellpids = _cell_to_point_ids(trian,points)
+  x = lazy_map(Broadcasting(Reindex(get_points(points))),cellpids)
+  cellcols = get_cell_dof_ids(space)
+  cellvals = basis(CellPoint(x,trian,PhysicalDomain()))
+  shifted_cellvals = lazy_map(Broadcasting(*),cellvals,get_data(shift))
+  cellcomp = lazy_map(get_dof_to_comp,get_data(celldofs))
+
+  cachep = array_cache(cellpids)
+  cachej = array_cache(cellcols)
+  cachev = array_cache(shifted_cellvals)
+  cachec = array_cache(cellcomp)
+
+  Td = _dof_type(celldofs)
+  nc = num_indep_components(Td)
+  m = num_points(points)*nc
+  n = num_dofs(space)
+  nf = num_free_dofs(space)
+
+  I = Int[]
+  J = Int[]
+  V = T[]
+  for cell in eachindex(shifted_cellvals)
+    pids = getindex!(cachep,cellpids,cell)
+    cols = getindex!(cachej,cellcols,cell)
+    vals = getindex!(cachev,shifted_cellvals,cell)
+    comp = getindex!(cachec,cellcomp,cell)
+    for ij in CartesianIndices(size(vals))
+      i,j = Tuple(ij)
+      c = comp[j] 
+      v = _component(vals[i,j],c)
+      iszero(v) && continue
+      push!(I,c + (pids[i]-1)*nc)
+      push!(J,_to_mf_dof(cols[j],nf))
+      for l in 1:pl
+        push!(V,param_getindex(vals[i,j],l))
+      end
+    end
+  end
+
+  pV = ConsecutiveParamArray(reshape(V,pl,:)')
+  return sparse(I,J,pV,m,n)
+end
+
 function num_dofs(space::FESpace)
   num_free_dofs(space) + num_dirichlet_dofs(space)
 end
@@ -209,7 +301,6 @@ function get_diri_values(space::FESpace)
   cellids = get_cell_dof_ids(space)
   cache = array_cache(cellids)
   _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
-  diri_vals
 end
 
 abstract type NeuralProjection <: Function end
@@ -265,10 +356,12 @@ function L2Projection(space::FESpace,points::EvaluationPoints)
   LinearProjection(space,points,M \ Matrix(P),diri)
 end
 
-_project(a::LinearProjection,x) = a.projection * x .+ a.dirichlet
+const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection{A,B,<:AbstractParamMatrix,D}
+
+_project(a::LinearProjection,x) = _p_apply(a,x) + a.dirichlet
 
 function _interpolate(a::LinearProjection,x)
-  Px = a.projection * x |> ConsecutiveParamArray
+  Px = _p_apply(a,x) |> ConsecutiveParamArray
   FEFunction(a.space,Px)
 end
 
@@ -287,14 +380,14 @@ end
 # losses
 
 traceable(a::NeuralProjection) = a 
-traceable(a::LinearProjection) = TracedProjection(a.projection,a.dirichlet)
+traceable(a::LinearProjection) = TraceableProjection(a.projection,a.dirichlet)
 
 struct TraceableProjection{A,B} <: NeuralProjection
   projection::A
   dirichlet::B
 end
 
-_project(a::TraceableProjection,x) = a.projection * x .+ a.dirichlet
+_project(a::TraceableProjection,x) = _p_apply(a,x) + a.dirichlet
 
 struct LossCache{A<:AbstractVector,B<:AbstractVector}
   rows::A
@@ -438,6 +531,7 @@ function _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
       end
     end
   end
+  diri_vals
 end
 
 function _get_diri_values!(
@@ -455,6 +549,7 @@ function _get_diri_values!(
       end
     end
   end
+  get_all_data(diri_vals)
 end
 
 function _cell_to_point_ids(trian::Triangulation,x::CellPoints{D}) where D
@@ -538,4 +633,17 @@ function assemble_lumped_mass(V::SingleFieldFESpace)
   dfull = ones(eltype(d),num_dofs(V))
   dfull[1:length(d)] = d
   spdiagm(dfull)
+end
+
+function _p_apply(a::LinearProjection,x::AbstractMatrix)
+  a.projection * x
+end
+
+function _p_apply(a::ParamLinearProjection,x::AbstractMatrix)
+  @check size(x,2) == param_length(a.projection)
+  data = zeros(eltype(x),innersize(a.projection,1),size(x,2))
+  @inbounds @views for l in axes(x,2)
+    mul!(data[:,l],param_getindex(a.projection,l),x[:,l])
+  end
+  data
 end

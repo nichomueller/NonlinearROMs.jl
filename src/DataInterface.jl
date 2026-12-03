@@ -131,17 +131,6 @@ struct DataFormatter{A,B,C,D,E<:NormStyle}
   norm_style::E
 end
 
-function DataFormatter(
-  pass_coords::Val{A},
-  pass_features::Val{B},
-  pass_new_data::Val{C},
-  sampler::Sampler{D},
-  norm_style::E
-  ) where {A,B,C,D,E<:NormStyle}
-
-  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style)
-end
-
 function DataFormatter(;
   pass_coords=Val{true}(),
   pass_features=Val{true}(),
@@ -175,13 +164,28 @@ function FullKernelFormatter(;kwargs...)
   DataFormatter(;pass_coords=Val(true),pass_features=Val(true),pass_new_data=Val(true),kwargs...)
 end
 
+function fetch_data(d::DataFormatter,args...)
+  data = _fetch_data(d,args...)
+  copy_data(data)
+end
+
+copy_data(data) = copy(data)
+
+function copy_data(data::NamedTuple)
+  nt = NamedTuple()
+  for (k,v) in pairs(data)
+    nt = merge(nt,(k => copy(v),))
+  end
+  return nt
+end
+
 # input
-function fetch_data(::DataFormatter{false,false},(coords,features)::NamedTuple)
+function _fetch_data(::DataFormatter{false,false},(coords,features)::NamedTuple)
   @notimplemented "Wait ... no input?"
 end
 
 # input
-function fetch_data(d::DataFormatter{true,false},(coords,features)::NamedTuple)
+function _fetch_data(d::DataFormatter{true,false},(coords,features)::NamedTuple)
   (
     coords = sample(d.sampler,coords),
     features = nothing
@@ -189,7 +193,7 @@ function fetch_data(d::DataFormatter{true,false},(coords,features)::NamedTuple)
 end
 
 # input
-function fetch_data(d::DataFormatter{false,true},(coords,features)::NamedTuple)
+function _fetch_data(d::DataFormatter{false,true},(coords,features)::NamedTuple)
   (
     coords = nothing,
     features = sample(d.sampler,features)
@@ -197,7 +201,7 @@ function fetch_data(d::DataFormatter{false,true},(coords,features)::NamedTuple)
 end
 
 # input
-function fetch_data(d::DataFormatter{true,true},(coords,features)::NamedTuple)
+function _fetch_data(d::DataFormatter{true,true},(coords,features)::NamedTuple)
   (
     coords = sample(d.sampler,coords),
     features = sample(d.sampler,features)
@@ -205,12 +209,12 @@ function fetch_data(d::DataFormatter{true,true},(coords,features)::NamedTuple)
 end
 
 # output 
-function fetch_data(d::DataFormatter,values::AbstractData)
+function _fetch_data(d::DataFormatter,values::AbstractData)
   sample(d.sampler,values)
 end
 
 # output
-function fetch_data(d::DataFormatter,values::TwoStageBuckets)
+function _fetch_data(d::DataFormatter,values::TwoStageBuckets)
   TwoStageBuckets(
     fetch_data(d,values.first_stage),
     fetch_data(d,values.second_stage),
