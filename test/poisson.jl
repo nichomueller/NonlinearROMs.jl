@@ -64,20 +64,6 @@ loss_proj = L2Projection(test,points)
 loss = ProjectionLoss(test;loss_proj)
 out_projection = Projection(trial(μ),points)
 
-@testset "Poisson: Gridap-based kernel measure (FE quadrature/mass matrix)" begin
-  meas1 = InducedMeasure(test)
-  model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
-  solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
-  op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
-  pred1 = solve(solver1,op1,features(μ),points)
-
-  @test size(pred1) == (1,NonlinearROMs.num_points(points),1)
-  @test all(isfinite,pred1)
-
-  pred1_uhμ = interpolate(out_projection(μ),pred1)
-  visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gridap")
-end
-
 @testset "Poisson: GNO (radius graph)" begin
   graph = build_graph(points;radius=1/N)
   meas2 = InducedMeasure(graph;coord_dims=2)

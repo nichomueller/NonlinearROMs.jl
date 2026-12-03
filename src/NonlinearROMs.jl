@@ -10,10 +10,8 @@ Neural-operator surrogates for parameterised PDEs, built on
   `(D,N,K)` arrays; [`to_element`](@ref) maps predictions back to `FEFunction`s.
 
 - **Models** — [`KernelNeuralModel`](@ref): kernel neural operators, with the
-  integral kernel discretised by FE quadrature ([`FunctionSpace`](@ref)) or on a
-  radius graph ([`GraphInducedSpace`](@ref), [`MultiGraphInducedSpace`](@ref)),
-  or spectral ([`FourierStyle`](@ref)); multi-field problems and several meshes
-  are handled by gluing local spaces into a [`MultipleSpaces`](@ref).
+  integral kernel discretised on a radius graph ([`GraphMeasure`](@ref)) or
+  spectral ([`FourierStyle`](@ref)).
 
 - **Training** — [`NeuralSolver`](@ref)/[`neural_operator`](@ref) train through
   a Lux/Reactant/Enzyme pipeline, with configurable normalisation and
@@ -85,6 +83,34 @@ export normalise!
 export denormalise!
 include("Utils.jl")
 
+export IN 
+export OUT 
+export Circle 
+export Flower
+export Parallelogram
+export Sphere 
+export ParamGeo
+export ParamCircleGeo
+export ParamFlowerGeo
+export ParamParallelogramGeo
+export ParamSphereGeo 
+export Binary
+export Fraction
+export Standard
+export WeightStrategy
+export RefWeightStrategy
+export ParameterTrajectories
+export level_set
+export compute_weights
+export distance
+export shifted_distance
+export distance_field
+export shifted_distance_field
+export shifted_function
+export meanᵧ
+export move
+include("ShiftedBoundary.jl")
+
 export LRScheduler
 export CosineAnnealing
 export ReduceLROnPlateau
@@ -120,18 +146,20 @@ include("EvaluationPoints.jl")
 export IndicatorField
 export IndicatorBasis
 export NeuralProjection
+export Projection
+export L2Projection
 export NoProjection
 export LinearProjection
 export EvaluationPointsIds
 export build_projection
 export interpolate
 export project
-export Projection
-export L2Projection
 include("NeuralProjections.jl")
 
+export ProjectionLoss
+include("Losses.jl")
+
 export InducedMeasure
-export IntegralMeasure
 export GraphMeasure
 export MPRule
 export PlainMP

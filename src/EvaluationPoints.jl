@@ -390,6 +390,8 @@ _dof_type(b::ReferenceFEs.MomentBasedDofBasis{P,V}) where {P,V} = V
 _dof_type(b::ReferenceFEs.LinearCombinationDofVector) = _dof_type(b.predofs)
 _dof_type(b::ReferenceFEs.MappedDofBasis) = _dof_type(b.dofs)
 
+_num_comps(a) = num_indep_components(_dof_type(a))
+
 _dof_nodes(a::CellDof) = _dof_nodes(testitem(get_data(a)))
 _dof_nodes(b::AbstractVector{<:Dof}) = get_nodes(b)
 _dof_nodes(b::ReferenceFEs.LinearCombinationDofVector) = _dof_nodes(b.predofs)

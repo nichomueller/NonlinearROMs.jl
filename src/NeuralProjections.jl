@@ -212,8 +212,7 @@ function build_evaluation(space::FESpace,points::EvaluationPoints)
   cachev = array_cache(cellvals)
   cachec = array_cache(cellcomp)
 
-  Td = _dof_type(celldofs)
-  nc = num_indep_components(Td)
+  nc = _num_comps(celldofs)
   m = num_points(points)*nc
   n = num_dofs(space)
   nf = num_free_dofs(space)
@@ -257,8 +256,7 @@ function build_evaluation(space::FESpace,points::EvaluationPoints,shift::CellFie
   cachev = array_cache(shifted_cellvals)
   cachec = array_cache(cellcomp)
 
-  Td = _dof_type(celldofs)
-  nc = num_indep_components(Td)
+  nc = _num_comps(celldofs)
   m = num_points(points)*nc
   n = num_dofs(space)
   nf = num_free_dofs(space)
@@ -311,9 +309,9 @@ interpolate(a::NeuralProjection,data) = @notimplemented
 
 function project(a::NeuralProjection,data::AbstractData)
   D,N,K = size(data)
-  mat = reshape(permutedims(data,(2,1,3)),N,D*K)
+  mat = reshape(data,D*N,K)
   amat = TData.(_project(a,mat))
-  permutedims(reshape(amat,:,D,K),(2,1,3))
+  reshape(amat,D,:,K)
 end
 
 function interpolate(a::NeuralProjection,data::AbstractData)
@@ -362,8 +360,10 @@ const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection
 _project(a::LinearProjection,x) = _p_apply(a.projection,x) .+ a.dirichlet
 
 function _interpolate(a::LinearProjection,x)
-  Px = _p_apply(a.projection,x) |> ConsecutiveParamArray
-  FEFunction(a.space,Px)
+  nf = num_free_dofs(a.space)
+  Px = _p_apply(a.projection,x)
+  @views Pxf = ConsecutiveParamArray(Px[1:nf,:])
+  FEFunction(a.space,Pxf)
 end
 
 function Base.:∘(a::LinearProjection,b::LinearProjection)
@@ -399,118 +399,48 @@ end
 
 const MulfiFieldLinearProjection{B<:EvaluationPoints,C<:AbstractMatrix,D} = LinearProjection{<:MultiFieldFESpace,B,C,D}
 
-function _interpolate(a::MulfiFieldLinearProjection,x)
-  blocks = SingleFieldFEFunction[]
-  px = ConsecutiveParamArray(x)
-  for (field,f) in enumerate(a.space)
-    fvi = restrict_to_field(a.space,px,field)
-    uhi = interpolate!(object,fvi,f)
-    push!(blocks,uhi)
-  end
-  MultiFieldFEFunction(free_values,fe,blocks)
+Base.length(a::MulfiFieldLinearProjection,field::Int) = length(a.space)
+function Base.getindex(a::MulfiFieldLinearProjection,field::Int)
+  LinearProjection(a.space[field],a.points,a.projection[field],a.dirichlet[field])
 end
 
-# losses
+function interpolate(a::MulfiFieldLinearProjection,data::AbstractData)
+  nc = map(_num_comps,a.space)
+  offsets = cumsum((0,nc[1:end-1]...))
+  interps = map(enumerate(a.space)) do (field,f)
+    rows = offsets[field]+1:offsets[field]+nc[field]
+    @views interpolate(a[field],data[rows,:,:])
+  end
+  fv = mortar(map(get_free_dof_values,interps))
+  MultiFieldFEFunction(fv,a.space,interps)
+end
+
+function _interpolate(a::MulfiFieldLinearProjection,x)
+  N = num_points(a.points)
+  K = size(x,2)
+  nc = map(f -> num_indep_components(_dof_type(get_fe_dof_basis(f))),a.space)
+  D = sum(nc)
+  xmat = reshape(x,D,N,K)
+  offsets = cumsum((0,nc[1:end-1]...))
+  free_blocks = map(enumerate(a.space)) do (field,f)
+    rows = offsets[field]+1:offsets[field]+nc[field]
+    xf = reshape(xmat[rows,:,:],nc[field]*N,K)
+    Pxf = _p_apply(a.projection[field],xf)
+    Pxf[1:num_free_dofs(f),:]
+  end
+  FEFunction(a.space,ConsecutiveParamArray(vcat(free_blocks...)))
+end
 
 traceable(a::NeuralProjection) = a 
 traceable(a::LinearProjection) = TraceableProjection(a.projection,a.dirichlet)
 
+# used for the losses
 struct TraceableProjection{A,B} <: NeuralProjection
   projection::A
   dirichlet::B
 end
 
 _project(a::TraceableProjection,x) = _p_apply(a.projection,x) .+ a.dirichlet
-
-struct LossCache{A<:AbstractVector,B<:AbstractVector}
-  rows::A
-  cols::A
-  vals::B
-end
-
-function LossCache(X::AbstractMatrix) 
-  rows,cols,vals = findnz(X)
-  LossCache(rows,cols,vals)
-end
-
-"""
-    struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.AbstractLossFunction
-      loss_proj::A 
-      neural_loss_proj::B
-      metadata::C
-    end
-"""
-struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.AbstractLossFunction
-  loss_proj::A
-  neural_loss_proj::B
-  metadata::C
-  function ProjectionLoss(
-    loss_proj::NeuralProjection,
-    neural_loss_proj::NeuralProjection,
-    metadata
-    )
-    
-    lp = traceable(loss_proj)
-    nlp = traceable(neural_loss_proj)
-    A = typeof(lp)
-    B = typeof(nlp)
-    C = typeof(metadata)
-    new{A,B,C}(lp,nlp,metadata)
-  end
-end
-
-function ProjectionLoss(loss_proj::NeuralProjection,neural_loss_proj::NeuralProjection)
-  metadata = nothing
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
-end
-
-function ProjectionLoss(;
-  loss_proj::NeuralProjection=Projection(),
-  neural_proj::NeuralProjection=Projection(),
-  kwargs...
-  )
-
-  neural_loss_proj = loss_proj ∘ neural_proj
-  ProjectionLoss(loss_proj,neural_loss_proj)
-end
-
-function ProjectionLoss(
-  space::FESpace;
-  style=H1(),
-  loss_proj::NeuralProjection=Projection(),
-  neural_proj::NeuralProjection=Projection()
-  )
-
-  if isa(loss_proj,LinearProjection)
-    @check space === loss_proj.space
-  end
-  neural_loss_proj = loss_proj ∘ neural_proj
-  X = RBSteady._assemble_operator(style,space,space)
-  metadata = LossCache(X)
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
-end
-
-const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
-
-function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
-  proj_y = project(loss.loss_proj,y)
-  proj_ŷ = project(loss.neural_loss_proj,ŷ)
-  Lux.unsafe_apply_loss(MSELoss(),proj_ŷ,proj_y)
-end
-
-function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
-  proj_y = project(loss.loss_proj,y)
-  proj_ŷ = project(loss.neural_loss_proj,ŷ)
-  proj_e = proj_ŷ .- proj_y
-  @unpack rows,cols,vals = loss.metadata
-  D,N,K = size(proj_e)
-  sp = (1,K,N*D)
-  w = reshape(vals,1,1,length(vals))
-  proj_ep = reshape(permutedims(proj_e,(3,2,1)),sp)
-  proj_ep′ = gather(proj_ep,cols)
-  proj_normed_ep = scatter(+,proj_ep′ .* w,rows;dstsize=sp)
-  return sum(proj_ep .* proj_normed_ep) / K
-end
 
 # utils
 

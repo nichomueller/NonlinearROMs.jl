@@ -37,19 +37,6 @@ function combine_message(::CompositeMP,src,dst,w)
   combine_message(PlainMP(),combine_message(DifferenceMP(),src,dst),w)
 end
 
-function compute_weights(proj::NeuralProjection)
-  @notimplemented
-end
-
-function compute_weights(proj::LinearProjection)
-  compute_weights(proj.space)
-end
-
-function compute_weights(space::FESpace)
-  M = RBSteady._assemble_operator(L2(),space,space)
-  TData.(M)
-end
-
 struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
   graph::A
   src_ids::B
@@ -111,11 +98,6 @@ function InducedMeasure(rule::MPRule,graph::AbstractGraph;coord_dims::Int=0)
   InducedMeasure(rule,weights,metadata,coord_dims)
 end
 
-function InducedMeasure(rule::MPRule,space::FESpace;coord_dims::Int=num_point_dims(get_triangulation(space)))
-  weights = compute_weights(space)
-  InducedMeasure(rule,weights;coord_dims)
-end
-
 function InducedMeasure(rule::MPRule,args...;coord_dims::Int=0)
   weights = compute_weights(args...)
   InducedMeasure(rule,weights;coord_dims)
@@ -137,19 +119,6 @@ end
 
 function _integration(a::AbstractData,meas::InducedMeasure)
   @notimplemented
-end
-
-const IntegralMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractSparseMatrix,Nothing}
-
-num_vertices(meas::IntegralMeasure) = size(get_weights(meas),1)
-num_edges(meas::IntegralMeasure) = nnz(get_weights(meas))
-get_src_ids(meas::IntegralMeasure) = findnz(get_weights(meas))[2]
-get_dst_ids(meas::IntegralMeasure) = findnz(get_weights(meas))[1]
-get_edge_weights(meas::IntegralMeasure) = nonzeros(get_weights(meas))
-
-function _integration(a::AbstractData,meas::IntegralMeasure)
-  w = get_edge_weights(meas)
-  scatter_data(a.*reshape(w,1,:,1),meas)
 end
 
 const GraphMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractArray,<:GraphCache}

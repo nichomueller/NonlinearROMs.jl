@@ -343,6 +343,14 @@ function fetch_input(solver::NeuralSolver,input,points::EvaluationPoints)
   fetch_data(solver,(coords=coords,features=features))
 end
 
+function fetch_output(solver::NeuralSolver,output,points::EvaluationPoints)
+  proj(l,a) = a 
+  proj(l::ProjectionLoss,a) = project(l.loss_proj,a)
+  targets = discretise(output,points)
+  out_data = fetch_data(solver,targets)
+  proj(get_loss(solver),out_data)
+end
+
 function fetch_data_and_stats(
   solver::NeuralSolver,
   input,output,
@@ -350,7 +358,7 @@ function fetch_data_and_stats(
   )
 
   in_data = fetch_input(solver,input,points)
-  out_data = fetch_data(solver,discretise(output,points))
+  out_data = fetch_output(solver,output,points)
   stats = fetch_stats(solver,(in_data,out_data))
   data = (input=merge_data(solver,in_data),output=out_data)
   return data,stats
@@ -374,7 +382,7 @@ function fetch_data_and_stats(
 
   stats = old_op.stats
   in_data = fetch_input(solver,input,points)
-  out_data = fetch_data(solver,discretise(output,points))
+  out_data = fetch_output(solver,output,points)
   normalise!(in_data,stats)
   normalise!(out_data,stats)
   data = (input=merge_data(solver,in_data),output=out_data)
