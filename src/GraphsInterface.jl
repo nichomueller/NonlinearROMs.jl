@@ -5,40 +5,22 @@ A directed graph given purely as parallel edge-index arrays (no vertex
 mutation, no adjacency lists): everything downstream (`GraphCache`,
 `gather_data`/`scatter_data`/`attention` in `InducedMeasures.jl`) only ever
 needs the triplet `(src_ids,dst_ids,edge_weights)` plus the vertex/edge
-counts, so that is the entire interface. Concrete subtypes implement
-`num_src_vertices`, `num_dst_vertices`, `num_edges`, `get_src_ids`,
-`get_dst_ids`, `get_edge_weights`; `num_vertices`, `has_edge`,
-`outneighbors`/`inneighbors`, `out_weights`/`in_weights` are generic on top
-of those.
+counts, so that is the entire interface. Source and destination vertices range
+over the same point set (the points where the kernel integral is computed):
+reading the integral on a different space is the job of a projection, not of the
+graph. Concrete subtypes implement `num_vertices`, `num_edges`, `get_src_ids`,
+`get_dst_ids`, `get_edge_weights`; `has_edge`, `outneighbors`/`inneighbors`,
+`out_weights`/`in_weights` are generic on top of those.
 """
 abstract type AbstractGraph{D} end
 
 dimension(g::AbstractGraph{D}) where D = D
-num_src_vertices(g::AbstractGraph) = @abstractmethod
-num_dst_vertices(g::AbstractGraph) = @abstractmethod
+num_vertices(g::AbstractGraph) = @abstractmethod
 num_edges(g::AbstractGraph) = @abstractmethod
 get_src_ids(g::AbstractGraph) = @abstractmethod
 get_dst_ids(g::AbstractGraph) = @abstractmethod
 get_edge_weights(g::AbstractGraph) = @abstractmethod
 induced_subgraph(g::AbstractGraph,indices) = @abstractmethod
-
-"""
-    num_vertices(g::AbstractGraph)
-
-Only meaningful for a self graph (`src` and `dst` over the same point set,
-the default of [`build_graph`](@ref)): errors otherwise, since a genuinely
-bipartite graph has no single vertex count (use `num_src_vertices`/
-`num_dst_vertices` instead).
-"""
-function num_vertices(g::AbstractGraph)
-  ns,nd = num_src_vertices(g),num_dst_vertices(g)
-  msg = """
-  num_vertices is only defined for a self graph (got $ns src vertices, $nd dst vertices);
-  use num_src_vertices/num_dst_vertices for a bipartite graph
-  """
-  @check ns == nd msg
-  ns
-end
 
 function has_edge(g::AbstractGraph,s::Integer,d::Integer)
   srcs,dsts = get_src_ids(g),get_dst_ids(g)
@@ -65,43 +47,47 @@ in_weights(g::AbstractGraph,d::Integer) = get_edge_weights(g)[findall(==(d),get_
       src_ids::Vector{Ti}
       dst_ids::Vector{Ti}
       weights::Vector{Tv}
-      n_src::Ti
-      n_dst::Ti
+      nvertices::Ti
     end
 
-A directed graph as a plain edge list: `src_ids[k] -> dst_ids[k]` has weight
-`weights[k]`. `n_src`/`n_dst` (the sizes of the source/destination point
-sets) are kept explicitly rather than inferred from
-`maximum(src_ids)`/`maximum(dst_ids)`, since a point with no incident edge
-would otherwise be silently dropped from the vertex count. Built by
+    WeightedGraph{D}(src_ids,dst_ids,weights[,nvertices])
+
+A directed graph as a plain edge list over a single vertex set:
+`src_ids[k] -> dst_ids[k]` has weight `weights[k]`. `nvertices` is best passed
+explicitly, since a vertex with no incident edge would otherwise be dropped
+from the count; when omitted it is inferred as the largest vertex id. Built by
 [`build_graph`](@ref).
 """
 struct WeightedGraph{D,Ti<:Integer,Tv<:Real} <: AbstractGraph{D}
   src_ids::Vector{Ti}
   dst_ids::Vector{Ti}
   weights::Vector{Tv}
-  n_src::Ti
-  n_dst::Ti
+  nvertices::Ti
   function WeightedGraph{D}(
     src_ids::Vector{Ti},
     dst_ids::Vector{Ti},
     weights::Vector{Tv},
-    n_src::Ti,
-    n_dst::Ti
+    nvertices::Integer
     ) where {D,Ti<:Integer,Tv<:Real}
-    new{D,Ti,Tv}(src_ids,dst_ids,weights,n_src,n_dst)
+    @check length(src_ids) == length(dst_ids) == length(weights)
+    @check all(i -> 1 <= i <= nvertices,src_ids) && all(i -> 1 <= i <= nvertices,dst_ids)
+    new{D,Ti,Tv}(src_ids,dst_ids,weights,Ti(nvertices))
   end
 end
 
-num_src_vertices(g::WeightedGraph) = g.n_src
-num_dst_vertices(g::WeightedGraph) = g.n_dst
+function WeightedGraph{D}(src_ids::Vector{Ti},dst_ids::Vector{Ti},weights::Vector) where {D,Ti}
+  nvertices = max(maximum(src_ids;init=zero(Ti)),maximum(dst_ids;init=zero(Ti)))
+  WeightedGraph{D}(src_ids,dst_ids,weights,nvertices)
+end
+
+num_vertices(g::WeightedGraph) = g.nvertices
 num_edges(g::WeightedGraph) = length(g.src_ids)
 get_src_ids(g::WeightedGraph) = g.src_ids
 get_dst_ids(g::WeightedGraph) = g.dst_ids
 get_edge_weights(g::WeightedGraph) = g.weights
 
 function Base.copy(g::WeightedGraph{D}) where D
-  WeightedGraph{D}(copy(g.src_ids),copy(g.dst_ids),copy(g.weights),g.n_src,g.n_dst)
+  WeightedGraph{D}(copy(g.src_ids),copy(g.dst_ids),copy(g.weights),g.nvertices)
 end
 
 """
@@ -131,8 +117,7 @@ function NystromSubgraph(g::AbstractGraph;kwargs...)
   NystromSubgraph(Random.default_rng(),g;kwargs...)
 end
 
-num_src_vertices(g::NystromSubgraph) = num_src_vertices(g.graph)
-num_dst_vertices(g::NystromSubgraph) = num_dst_vertices(g.graph)
+num_vertices(g::NystromSubgraph) = num_vertices(g.graph)
 num_edges(g::NystromSubgraph) = num_edges(g.graph)
 get_src_ids(g::NystromSubgraph) = get_src_ids(g.graph)
 get_dst_ids(g::NystromSubgraph) = get_dst_ids(g.graph)
@@ -143,14 +128,12 @@ Base.copy(g::NystromSubgraph) = NystromSubgraph(copy(g.graph),copy(g.vertex_map)
 """
     induced_subgraph(g::AbstractGraph,indices::AbstractVector{<:Integer}) -> (subgraph,vertex_map)
 
-The subgraph induced by `indices` (a self graph only, i.e.
-`num_src_vertices(g) == num_dst_vertices(g)`): keeps every edge whose two
+The subgraph induced by `indices`: keeps every edge whose two
 endpoints are both in `indices`, relabelled onto `1:length(indices)`.
 `vertex_map[i]` is the original id of the new vertex `i`.
 """
 function induced_subgraph(g::WeightedGraph{D},indices::AbstractVector{<:Integer}) where D
   allunique(indices) || throw(ArgumentError("Vertices in subgraph list must be unique"))
-  num_vertices(g) # self-graph check
 
   vertex_map = collect(indices)
   vset = Set(vertex_map)
@@ -169,20 +152,18 @@ function induced_subgraph(g::WeightedGraph{D},indices::AbstractVector{<:Integer}
   end
 
   m = length(vertex_map)
-  WeightedGraph{D}(I,J,W,m,m),vertex_map
+  WeightedGraph{D}(I,J,W,m),vertex_map
 end
 
 # utils
 
 """
-    build_graph(in_coords,out_coords=in_coords;radius=1.0,scale=10) -> WeightedGraph
+    build_graph(coords;radius=1.0,scale=10) -> WeightedGraph
 
-Radius graph: an edge `i -> j` for every pair with
-`norm(in_coords[i]-out_coords[j]) <= radius`, up to a floating-point
-tolerance. `out_coords===in_coords` (the default) gives the usual self
-graph, including self-loops (distance `0` is always within radius); passing
-a different `out_coords` gives a genuine bipartite (src -> dst) graph, with
-`in_coords`/`out_coords` allowed to differ in length.
+Radius graph on `coords`: an edge `i -> j` for every pair with
+`norm(coords[i]-coords[j]) <= radius`, up to a floating-point tolerance,
+including self-loops (distance `0` is always within radius), so every vertex
+has at least one incoming edge.
 
 The tolerance is scaled by the magnitude of the *coordinates*, not of
 `radius` itself: the rounding error in `norm(coord-neighbor)` grows with the
@@ -190,31 +171,25 @@ operands' magnitude, so comparing against `eps(radius)` alone would be far
 too tight whenever the points sit away from the origin, silently dropping
 exact boundary-of-the-ball edges.
 """
-function build_graph(
-  in_coords::AbstractVector{<:Point{D,T}},
-  out_coords::AbstractVector{<:Point{D,T}}=in_coords;
-  radius=1.0,scale=10
-  ) where {D,T}
-
+function build_graph(coords::AbstractVector{<:Point{D,T}};radius=1.0,scale=10) where {D,T}
   r = float(radius)
-  cmax_in = isempty(in_coords) ? zero(r) : maximum(norm,in_coords)
-  cmax_out = isempty(out_coords) ? zero(r) : maximum(norm,out_coords)
-  rtol = r + scale*max(eps(r),eps(float(max(cmax_in,cmax_out))))
+  cmax = isempty(coords) ? zero(r) : maximum(norm,coords)
+  rtol = r + scale*max(eps(r),eps(float(cmax)))
 
-  out_data = map(x -> SVector(Tuple(x)),out_coords)
-  out_tree = BallTree(out_data)
+  data = map(x -> SVector(Tuple(x)),coords)
+  tree = BallTree(data)
 
   I = Int[]
   J = Int[]
   W = TData[]
-  for (i,coord) in enumerate(in_coords)
+  for (i,coord) in enumerate(coords)
     q = SVector(Tuple(coord))
-    for j in inrange(out_tree,q,rtol)
+    for j in inrange(tree,q,rtol)
       push!(I,i)
       push!(J,j)
-      push!(W,norm(coord-out_coords[j]))
+      push!(W,norm(coord-coords[j]))
     end
   end
 
-  WeightedGraph{D}(I,J,W,length(in_coords),length(out_coords))
+  WeightedGraph{D}(I,J,W,length(coords))
 end

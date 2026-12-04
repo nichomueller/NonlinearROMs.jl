@@ -253,10 +253,6 @@ function build_graph(x::EvaluationPoints;kwargs...)
   build_graph(get_points(x);kwargs...)
 end
 
-function build_graph(x::EvaluationPoints,y::EvaluationPoints;kwargs...)
-  build_graph(get_points(x),get_points(y);kwargs...)
-end
-
 # convert to dataset
 
 function dataset(x::EvaluationPoints{D};K=1) where D

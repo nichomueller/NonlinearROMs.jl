@@ -56,6 +56,10 @@ dir = datadir("poisson")
 features(μ) = FeatureBundle((aμ(μ),fμ(μ),gμ(μ),hμ(μ)))
 points = EvaluationPoints(test)
 
+srcpoints = EvaluationPoints(test1)
+dstpoints = EvaluationPoints(test2)
+graph = build_graph(srcpoints,dstpoints;radius=1/N)
+
 # The loss is assembled on `test` itself here (the simplest, best-behaved
 # choice: same mesh, same order as the training/prediction space). A loss on
 # a genuinely different (e.g. finer) mesh is a harder case -- see

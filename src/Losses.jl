@@ -57,13 +57,14 @@ function ProjectionLoss(
   space::FESpace;
   loss_proj::NeuralProjection=Projection(),
   neural_proj::NeuralProjection=Projection(),
+  nn_loss_proj::NeuralProjection=Projection(),
   kwargs...
   )
 
   if isa(loss_proj,LinearProjection)
     @check space === loss_proj.space
   end
-  neural_loss_proj = loss_proj ∘ neural_proj
+  neural_loss_proj = nn_loss_proj ∘ neural_proj
   metadata = LossCache(space;kwargs...)
   ProjectionLoss(loss_proj,neural_loss_proj,metadata)
 end

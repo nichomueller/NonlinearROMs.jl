@@ -5,7 +5,7 @@ using Gridap
 using NonlinearROMs
 
 using NonlinearROMs: WeightedGraph,NystromSubgraph,induced_subgraph,
-  num_vertices,num_src_vertices,num_dst_vertices,num_edges,
+  num_vertices,num_edges,
   get_src_ids,get_dst_ids,get_edge_weights,
   has_edge,outneighbors,inneighbors,out_weights,in_weights,
   TData
@@ -14,8 +14,6 @@ using NonlinearROMs: WeightedGraph,NystromSubgraph,induced_subgraph,
   g = build_graph([Point(0.0,0.0),Point(1.0,0.0),Point(2.0,0.0)];radius=1.0)
 
   @test num_vertices(g) == 3
-  @test num_src_vertices(g) == 3
-  @test num_dst_vertices(g) == 3
   @test num_edges(g) > 0
 
   # self-loops are always present (distance 0 is always within radius)
@@ -34,11 +32,10 @@ using NonlinearROMs: WeightedGraph,NystromSubgraph,induced_subgraph,
   h = copy(g)
   @test h.src_ids == g.src_ids && h.src_ids !== g.src_ids  # deep copy
 
-  # a genuinely bipartite graph has no single vertex count
-  gb = build_graph([Point(0.0,0.0)],[Point(0.0,0.0),Point(5.0,0.0)];radius=1.0)
-  @test num_src_vertices(gb) == 1
-  @test num_dst_vertices(gb) == 2
-  @test_throws AssertionError num_vertices(gb)
+  # the vertex count is explicit, or inferred from the largest vertex id
+  @test num_vertices(WeightedGraph{2}([1,2],[2,1],TData[1,1],4)) == 4
+  @test num_vertices(WeightedGraph{2}([1,2],[2,3],TData[1,1])) == 3
+  @test_throws AssertionError WeightedGraph{2}([1,5],[2,1],TData[1,1],4)
 end
 
 @testset "build_graph" begin
@@ -70,31 +67,6 @@ end
     coords32 = map(p -> Point(Float32(p[1]),Float32(p[2])),coords)
     g32 = build_graph(coords32;radius=radius)
     @test all(v -> length(inneighbors(g32,v)) == 13,int_ids)
-  end
-
-  @testset "bipartite graph (different src/dst point sets)" begin
-    in_coords = [Point(0.0,0.0),Point(1.0,0.0),Point(2.0,0.0)]
-    out_coords = [Point(0.5,0.0),Point(1.5,0.0),Point(2.5,0.0),Point(3.5,0.0),Point(4.5,0.0)]
-    g = build_graph(in_coords,out_coords;radius=0.6)
-
-    @test num_src_vertices(g) == length(in_coords)
-    @test num_dst_vertices(g) == length(out_coords)
-
-    # every edge must be a genuine in->out proximity pair, with the weight
-    # computed against the DESTINATION (out_coords) point, not a same-index
-    # source point
-    for k in eachindex(get_src_ids(g))
-      s,d,w = get_src_ids(g)[k],get_dst_ids(g)[k],get_edge_weights(g)[k]
-      @test w ≈ norm(in_coords[s]-out_coords[d]) atol=1e-5
-      @test w <= 0.6+1e-5  # weights are stored as TData (Float32)
-    end
-
-    # completeness: every pair within radius must be present, including an
-    # out-of-range-for-in_coords destination index (out_coords is longer)
-    expected = [(i,j) for i in eachindex(in_coords), j in eachindex(out_coords)
-                if norm(in_coords[i]-out_coords[j]) <= 0.6]
-    found = collect(zip(get_src_ids(g),get_dst_ids(g)))
-    @test sort(expected) == sort(found)
   end
 end
 
