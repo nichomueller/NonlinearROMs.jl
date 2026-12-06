@@ -13,24 +13,24 @@ function LossCache(space::FESpace;style=H1())
 end
 
 """
-    struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.AbstractLossFunction
-      loss_proj::A 
-      neural_loss_proj::B
+    struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: AbstractLossFunction
+      loss_projection::A 
+      neural_loss_projection::B
       metadata::C
     end
 """
-struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.AbstractLossFunction
-  loss_proj::A
-  neural_loss_proj::B
+struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: AbstractLossFunction
+  loss_projection::A
+  neural_loss_projection::B
   metadata::C
   function ProjectionLoss(
-    loss_proj::NeuralProjection,
-    neural_loss_proj::NeuralProjection,
+    loss_projection::NeuralProjection,
+    neural_loss_projection::NeuralProjection,
     metadata
     )
     
-    lp = traceable(loss_proj)
-    nlp = traceable(neural_loss_proj)
+    lp = traceable(loss_projection)
+    nlp = traceable(neural_loss_projection)
     A = typeof(lp)
     B = typeof(nlp)
     C = typeof(metadata)
@@ -38,55 +38,158 @@ struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: Lux.Abstract
   end
 end
 
-function ProjectionLoss(loss_proj::NeuralProjection,neural_loss_proj::NeuralProjection)
-  metadata = nothing
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
-end
-
-function ProjectionLoss(;
-  loss_proj::NeuralProjection=Projection(),
-  neural_proj::NeuralProjection=Projection(),
+function ProjectionLoss(
+  loss_projection::NeuralProjection,
+  neural_loss_projection::NeuralProjection;
   kwargs...
   )
 
-  neural_loss_proj = loss_proj ∘ neural_proj
-  ProjectionLoss(loss_proj,neural_loss_proj)
+  metadata = nothing
+  ProjectionLoss(loss_projection,neural_loss_projection,metadata)
 end
 
 function ProjectionLoss(
+  loss_projection::NeuralProjection,
+  neural_loss_projection::NeuralProjection,
   space::FESpace;
-  loss_proj::NeuralProjection=Projection(),
-  neural_proj::NeuralProjection=Projection(),
-  nn_loss_proj::NeuralProjection=Projection(),
   kwargs...
   )
 
-  if isa(loss_proj,LinearProjection)
-    @check space === loss_proj.space
+  for proj in (loss_projection,neural_loss_projection)
+    if isa(proj,LinearProjection)
+      @check space === proj.space
+    end
   end
-  neural_loss_proj = nn_loss_proj ∘ neural_proj
   metadata = LossCache(space;kwargs...)
-  ProjectionLoss(loss_proj,neural_loss_proj,metadata)
+  ProjectionLoss(loss_projection,neural_loss_projection,metadata)
+end
+
+function ProjectionLoss(
+  args...;
+  loss_projection::NeuralProjection=Projection(),
+  neural_loss_projection::NeuralProjection=Projection(),
+  kwargs...
+  )
+
+  ProjectionLoss(loss_projection,neural_loss_projection,args...;kwargs...)
 end
 
 const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
 
 function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
-  proj_y = y # project(loss.loss_proj,y) this should be run before the training
-  proj_ŷ = project(loss.neural_loss_proj,ŷ)
-  Lux.unsafe_apply_loss(MSELoss(),proj_ŷ,proj_y)
+  projection_y = y # project(loss.loss_projection,y) this should be run before the training
+  projection_ŷ = project(loss.neural_loss_projection,ŷ)
+  Lux.unsafe_apply_loss(MSELoss(),projection_ŷ,projection_y)
 end
 
 function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
-  proj_y = y # project(loss.loss_proj,y) this should be run before the training
-  proj_ŷ = project(loss.neural_loss_proj,ŷ)
-  proj_e = proj_ŷ .- proj_y
+  projection_y = y # project(loss.loss_projection,y) this should be run before the training
+  projection_ŷ = project(loss.neural_loss_projection,ŷ)
+  projection_e = projection_ŷ .- projection_y
   @unpack rows,cols,vals = loss.metadata
-  D,N,K = size(proj_e)
+  D,N,K = size(projection_e)
   sp = (1,K,N*D)
   w = reshape(vals,1,1,length(vals))
-  proj_ep = reshape(permutedims(proj_e,(3,2,1)),sp)
-  proj_ep′ = gather(proj_ep,cols)
-  proj_normed_ep = scatter(+,proj_ep′ .* w,rows;dstsize=sp)
-  return sum(proj_ep .* proj_normed_ep) / K
+  projection_ep = reshape(permutedims(projection_e,(3,2,1)),sp)
+  projection_ep′ = gather(projection_ep,cols)
+  projection_normed_ep = scatter(+,projection_ep′ .* w,rows;dstsize=sp)
+  return sum(projection_ep .* projection_normed_ep) / K
 end
+
+# physics-informed
+
+struct PhysicsInformedLoss{A<:AbstractLossFunction,B<:Function,C<:Real} <: AbstractLossFunction
+  loss::A
+  physical_loss::B
+  λ::C
+end
+
+function PhysicsInformedLoss(
+  op::ParamFEOperator,
+  loss::AbstractLossFunction,
+  μ::AbstractRealisation;
+  λ=1.0
+  )
+
+  physical_loss = get_physical_loss(op,loss,μ)
+  PhysicsInformedLoss(loss,physical_loss,λ)
+end
+
+function Lux.unsafe_apply_loss(loss::PhysicsInformedLoss,ŷ,y)
+  Lux.unsafe_apply_loss(loss.loss,ŷ,y) + loss.λ * loss.physical_loss(ŷ)
+end
+
+function get_physical_loss(op::ParamFEOperator,loss::AbstractLossFunction,args...;kwargs...)
+  proj = Projection(get_trial(op))
+  get_physical_loss(op,proj,args...;kwargs...)
+end
+
+function get_physical_loss(op::ParamFEOperator,loss::ProjectionLoss,args...;kwargs...)
+  get_physical_loss(op,loss.neural_loss_projection,args...;kwargs...)
+end
+
+function get_physical_loss(
+  op::ParamFEOperator,
+  proj::LinearProjection,
+  μ::AbstractRealisation;
+  kwargs...
+  )
+  
+  @abstractmethod
+end
+
+function get_physical_loss(
+  op::ParamFEOperator,
+  proj::LinearProjection,
+  μ::Realisation;
+  kwargs...
+  )
+
+  trial = get_trial(op)
+  dΩ = get_measure(trial)
+  v = get_fe_basis(trial)
+  res = get_res(op)
+  err(u) = meanₚ(sum(∫(u⋅u)dΩ))
+  function physical_loss(ŷ)
+    ŷh = interpolate(proj,ŷ)
+    rh = res(μ,v,ŷh)
+    err(rh)
+  end
+  return physical_loss
+end
+
+function get_physical_loss(
+  op::TransientParamFEOperator,
+  proj::LinearProjection,
+  r::TransientRealisation;
+  step::Integer
+  )
+
+  μ = get_params(r)
+  t = get_times(r)
+  count = Ref(1)
+  trial = get_trial(op)
+  dΩ = get_measure(trial)
+  v = get_fe_basis(trial)
+  res = get_res(op)
+  err(u) = meanₚ(sum(∫(u⋅u)dΩ))
+  function physical_loss(ŷ)
+    tstep = get_tstep(t,count[],step)
+    ŷh = interpolate(proj,ŷ)
+    rh = res(μ,tstep,v,ŷh)
+    count[] += step
+    err(rh)
+  end
+  return physical_loss
+end
+
+function get_measure(V)
+  Ω = get_triangulation(V)
+  order = get_polynomial_order(V)
+  Measure(Ω,2*order)
+end
+
+meanₚ(a) = a
+meanₚ(a::ParamBlock) = mean(a.data)
+
+get_tstep(tgrid,count::Integer,step::Integer) = tgrid[count:count+step-1]

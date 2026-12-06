@@ -65,7 +65,7 @@ import Gridap.Geometry: Grid
 import Gridap.ReferenceFEs: PointValue
 import GridapROMs.ParamODEs: TransientParamFESolution
 import GridapROMs.RBSteady: Projection,project
-import Lux: AbstractLuxLayer
+import Lux: AbstractLuxLayer,AbstractLossFunction
 import NNlib: gather,scatter
 import Random: AbstractRNG
 import SparseArrays: AbstractSparseMatrix

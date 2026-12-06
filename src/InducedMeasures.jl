@@ -37,19 +37,24 @@ function combine_message(::CompositeMP,src,dst,w)
   combine_message(PlainMP(),combine_message(DifferenceMP(),src,dst),w)
 end
 
-struct GraphCache{A<:AbstractGraph,B<:AbstractVector,C<:AbstractVector}
-  graph::A
-  src_ids::B
-  dst_ids::B
-  weights::C
+struct GraphCache{A<:AbstractVector,B<:AbstractVector,C<:Integer}
+  src_ids::A
+  dst_ids::A
+  weights::B
+  nvertices::C
 end
 
 function GraphCache(graph::AbstractGraph)
-  GraphCache(graph,get_src_ids(graph),get_dst_ids(graph),get_edge_weights(graph))
+  GraphCache(
+    get_src_ids(graph),
+    get_dst_ids(graph),
+    get_edge_weights(graph),
+    num_vertices(graph)
+  )
 end
 
-num_vertices(cache::GraphCache) = num_vertices(cache.graph)
-num_edges(cache::GraphCache) = num_edges(cache.graph)
+num_vertices(cache::GraphCache) = cache.nvertices
+num_edges(cache::GraphCache) = length(cache.src_ids)
 get_src_ids(cache::GraphCache) = cache.src_ids
 get_dst_ids(cache::GraphCache) = cache.dst_ids
 get_edge_weights(cache::GraphCache) = cache.weights
@@ -68,37 +73,17 @@ function compute_weights(cache::GraphCache)
   return reshape(inv_deg,1,num_vertices(cache),1)
 end
 
-"""
-    struct InducedMeasure{A<:MPRule,B,C}
-      rule::A
-      weights::B
-      metadata::C
-    end
-"""
-struct InducedMeasure{A<:MPRule,B,C<:GraphCache}
-  rule::A
-  weights::B
-  metadata::C
-end
+abstract type InducedMeasure end
 
-function InducedMeasure(rule::MPRule,graph::AbstractGraph)
-  metadata = GraphCache(graph)
-  weights = compute_weights(metadata)
-  InducedMeasure(rule,weights,metadata)
-end
+get_weights(meas::InducedMeasure) = @abstractmethod
+get_message_rule(meas::InducedMeasure) = @abstractmethod
+get_coord_dims(meas::InducedMeasure) = @abstractmethod
 
-function InducedMeasure(rule::MPRule,args...;kwargs...)
-  graph = build_graph(args...;kwargs...)
-  InducedMeasure(rule,graph)
-end
-
-function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
-  InducedMeasure(message_rule,args...;kwargs...)
-end
-
-get_weights(meas::InducedMeasure) = meas.weights
-get_message_rule(meas::InducedMeasure) = meas.rule
-get_coord_dims(meas::InducedMeasure) = dimension(meas.metadata.graph)
+num_vertices(meas::InducedMeasure) = @abstractmethod
+num_edges(meas::InducedMeasure) = @abstractmethod
+get_src_ids(meas::InducedMeasure) = @abstractmethod
+get_dst_ids(meas::InducedMeasure) = @abstractmethod
+get_edge_weights(meas::InducedMeasure) = @abstractmethod
 
 function integration(a::AbstractData,meas::InducedMeasure)
   msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
@@ -110,7 +95,39 @@ function _integration(a::AbstractData,meas::InducedMeasure)
   @notimplemented
 end
 
-const GraphMeasure{A<:MPRule} = InducedMeasure{A,<:AbstractArray,<:GraphCache}
+"""
+    struct GenericInducedMeasure{A<:MPRule,B,C}
+      rule::A
+      weights::B
+      metadata::C
+    end
+"""
+struct GenericInducedMeasure{A<:MPRule,B,C<:GraphCache} <: InducedMeasure
+  rule::A
+  weights::B
+  metadata::C
+end
+
+function InducedMeasure(rule::MPRule,graph::AbstractGraph)
+  metadata = GraphCache(graph)
+  weights = compute_weights(metadata)
+  GenericInducedMeasure(rule,weights,metadata)
+end
+
+function InducedMeasure(rule::MPRule,args...;kwargs...)
+  graph = build_graph(args...;kwargs...)
+  InducedMeasure(rule,graph)
+end
+
+function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
+  InducedMeasure(message_rule,args...;kwargs...)
+end
+
+get_weights(meas::GenericInducedMeasure) = meas.weights
+get_message_rule(meas::GenericInducedMeasure) = meas.rule
+get_coord_dims(meas::GenericInducedMeasure) = dimension(meas.metadata.graph)
+
+const GraphMeasure{A<:MPRule} = GenericInducedMeasure{A,<:AbstractArray,<:GraphCache}
 
 num_vertices(meas::GraphMeasure) = num_vertices(meas.metadata)
 num_edges(meas::GraphMeasure) = num_edges(meas.metadata)
@@ -121,6 +138,55 @@ get_edge_weights(meas::GraphMeasure) = get_edge_weights(meas.metadata)
 function _integration(a::AbstractData,meas::GraphMeasure)
   w = get_weights(meas)
   scatter_data(a,meas) .* w
+end
+
+struct ProjectionMeasure{A<:NeuralProjection,B<:NeuralProjection,C<:InducedMeasure}
+  projection_in::A
+  projection_out::B
+  measure::C
+end
+
+function InducedMeasure(pin::NoProjection,pout::NoProjection,args...;kwargs...)
+  InducedMeasure(pin,pout,InducedMeasure(args...;kwargs...))
+end
+
+function InducedMeasure(pin::LinearProjection,pout::NoProjection,args...;message_rule=MPRule(),kwargs...)
+  graph = build_graph(pin.points;kwargs...)
+  measure = InducedMeasure(message_rule,graph)
+  ProjectionMeasure(pin,pout,measure)
+end
+
+
+function InducedMeasure(pin::NeuralProjection,pout::LinearProjection,args...;message_rule=MPRule(),kwargs...)
+  graph = build_graph(pout.points;kwargs...)
+  measure = InducedMeasure(message_rule,graph)
+  ProjectionMeasure(pin,pout,measure)
+end
+
+function InducedMeasure(
+  args...;
+  projection_in=NeuralProjection(),
+  projection_out=NeuralProjection(),
+  kwargs...
+  )
+
+  InducedMeasure(projection_in,projection_out,args...;kwargs...)
+end
+
+get_weights(meas::ProjectionMeasure) = get_weights(meas.measure)
+get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)
+get_coord_dims(meas::ProjectionMeasure) = get_coord_dims(meas.measure)
+
+num_vertices(meas::ProjectionMeasure) = num_vertices(meas.measure)
+num_edges(meas::ProjectionMeasure) = num_edges(meas.measure)
+get_src_ids(meas::ProjectionMeasure) = get_src_ids(meas.measure)
+get_dst_ids(meas::ProjectionMeasure) = get_dst_ids(meas.measure)
+get_edge_weights(meas::ProjectionMeasure) = get_edge_weights(meas.measure)
+
+function integration(a::AbstractData,meas::ProjectionMeasure)
+  a_in = project(meas.projection_in,a)
+  out = _integration(a_in,meas.measure)
+  project(meas.projection_out,out)
 end
 
 """
