@@ -34,9 +34,9 @@ uBₚ(μ) = parameterise(uB,μ)
 
 order = 2
 D = num_dims(Ω)
-reffeᵤ = ReferenceFE(lagrangian,Float64,order)
-V = TestFESpace(Ω,reffeᵤ,conformity=:H1,dirichlet_tags=["diri0"])
-U = ParamTrialFESpace(V,[u₀ₚ])
+reffe = ReferenceFE(lagrangian,Float64,order)
+V = TestFESpace(Ω,reffe,conformity=:H1,dirichlet_tags="diri0")
+U = ParamTrialFESpace(V,u₀ₚ)
 
 # Define measures
 dΩ = Measure(Ω,2*order)
@@ -92,4 +92,77 @@ function l(μ,v)
   )
 end
 
-op = LinearParamOperator(l,a,pspace,U,V)
+op = LinearParamFEOperator(l,a,pspace,U,V)
+fesolver = LinearFESolver(LUSolver())
+
+μ_train = realisation(pspace,nparams=100)
+uh_train = solve(fesolver,op,μ_train)
+features_train = FeatureBundle((α(μ_train),sᵤ(μ_train,uh_train)))
+
+μ = realisation(pspace,nparams=10,sampling=:uniform)
+uh = solve(fesolver,op,μ)
+features = FeatureBundle((α(μ),sᵤ(μ,uh)))
+
+# procedure: 
+# 1) select a set of nodes on which the features are evaluated 
+# 2) define a projection to an integration space 
+# 3) define a measure on the integration space
+# 4) define a projection to a loss space 
+# 5) define a projection to U(μ)
+
+# 1)
+
+reffe_eval = ReferenceFE(lagrangian,Float64,order-1)
+space_eval = TestFESpace(Ω,reffe_eval,conformity=:L2)
+points = EvaluationPoints(space_eval)
+
+# 2)
+
+space_int = space_eval
+proj_int = Projection(space_int,points)
+
+# 3)
+
+meas = InducedMeasure(proj_int)
+
+# 4) here we define an AgFEM space which represents a "base configuration" for the 
+# evaluation of the loss. A good compromise is the circular hole with center and radius
+# at the midpoint of the parameter space
+
+using GridapEmbedded
+
+R = (0.1+0.25) / 2
+x0 = Point((0.35+0.65)/2,(0.35+0.65)/2)
+cutgeo = cut(model,!disk(R,x0=x0))
+
+Ωact = Triangulation(cutgeo,ACTIVE)
+Ωphys = Triangulation(cutgeo,PHYSICAL)
+Γemb = EmbeddedBoundary(cutgeo)
+
+dΓemb = Measure(Γemb,degree)
+
+strategy = AggregateAllCutCells()
+aggregates = aggregate(strategy,cutgeo)
+
+loss_testact = TestFESpace(Ωact,reffe,conformity=:H1,dirichlet_tags="diri0")
+loss_test = AgFEMSpace(loss_testact,aggregates)
+loss_trial = ParamTrialFESpace(loss_test,u₀ₚ)
+
+loss_style = NitscheH1(Γemb,γ,h)
+
+proj_loss = Projection(loss_trial,points)
+proj_loss_from_int = proj_loss ∘ proj_int
+
+# 5) 
+
+out_projection = Projection(U(μ),points)
+
+# neural operator workflow
+
+model = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
+solver = NeuralSolver(model;epochs=200,loss,print_every=50)
+op = neural_operator(solver,features_train,uhμ_train,points)
+pred = solve(solver,op,features,points)
+
+pred_uhμ = interpolate(out_projection,pred)
+visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")

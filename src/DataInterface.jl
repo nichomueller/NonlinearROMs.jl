@@ -14,16 +14,106 @@ function sample(s::Sampler,a::TwoStageBuckets)
   )
 end
 
+abstract type DataTransformation end
+
 """
-    struct FeatureBundle{N,T<:NTuple{N,AbstractParamFunction}}
+    abstract type DataAugmentation <: DataTransformation end
+
+Base type for input-augmentation strategies applied to training data before feeding
+into the reservoir.  Concrete subtypes: [`NoAugmentation`](@ref), `ScaledAugmentation`.
+"""
+abstract type DataAugmentation <: DataTransformation end
+
+augment(::DataAugmentation,::AbstractData) = @abstractmethod
+
+"""
+    struct NoAugmentation <: DataAugmentation end
+
+Identity augmentation: returns the input unchanged.
+"""
+struct NoAugmentation <: DataAugmentation end
+
+DataAugmentation(args...) = NoAugmentation()
+DataAugmentation(::Nothing) = NoAugmentation()
+
+augment(::NoAugmentation,x::AbstractData) = x
+
+struct ScaledAugmentation{N,T<:Real} <: DataAugmentation
+  scales::NTuple{N,T}
+end
+
+DataAugmentation(scales::Tuple{Vararg{Real}}) = ScaledAugmentation(scales)
+DataAugmentation(scales::Real...) = ScaledAugmentation(scales)
+DataAugmentation(scales::AbstractVector) = DataAugmentation((scales...))
+DataAugmentation(scale::Real) = ScaledAugmentation((scale,))
+
+function augment(da::ScaledAugmentation,x::AbstractData)
+  T = eltype(x)
+  D,N,K = size(x)
+  cache = zeros(T,D,1+length(da.scales),K)
+  @views cache[:,1:N,:] .= x
+  @inbounds for (i,γ) in enumerate(da.scales)
+    @views cache[:,i*N+1:(i+1)*N,:] .= γ .* x
+  end
+  cache
+end
+
+"""
+    abstract type DataRegularisation <: DataTransformation end
+
+Base type for data-regularisation strategies (e.g. additive noise) applied to
+training inputs.  Concrete subtypes: [`NoRegularisation`](@ref),
+`AdditiveNoiseRegularisation`.
+"""
+abstract type DataRegularisation <: DataTransformation end
+
+regularise(::DataRegularisation,::AbstractData) = @abstractmethod
+
+"""
+    struct NoRegularisation <: DataRegularisation end
+
+Identity regularisation: returns the input unchanged.
+"""
+struct NoRegularisation <: DataRegularisation end
+
+DataRegularisation(args...) = NoRegularisation()
+DataRegularisation(::Nothing) = NoRegularisation()
+
+regularise(::NoRegularisation,x::AbstractArray) = x
+
+struct AdditiveNoiseRegularisation <: DataRegularisation
+  noise_level::Real
+  sigma::Vector{<:Real}
+end
+
+function DataRegularisation(mat::AbstractData,gamma=0.03)
+  sigma = vec(mean(std(mat,dims=2),dims=3))
+  AdditiveNoiseRegularisation(gamma,sigma)
+end
+
+function regularise(dr::AdditiveNoiseRegularisation,x::AbstractData)
+  c1 = similar(view(x,:,:,1))
+  c2 = similar(x)
+  @inbounds @views for k in axes(x,3)
+    randn!(c1)
+    for i in axes(c1,1)
+      rmul!(c1[i,:],dr.noise_level*dr.sigma[i])
+    end
+    @. c2[:,:,k] = x[:,:,k] + c1
+  end
+  c2
+end
+
+"""
+    struct FeatureBundle{T<:Tuple}
       bundle::T
     end
 """
-struct FeatureBundle{N,T<:NTuple{N,AbstractParamFunction}}
+struct FeatureBundle{T<:Tuple}
   bundle::T
 end
 
-function num_samples(a::FeatureBundle)
+function num_samples(a::FeatureBundle{<:Tuple{Vararg{AbstractParamFunction}}})
   dict = OrderedDict{UInt,AbstractRealisation}()
   for f in a.bundle
     μ = get_params(f)
@@ -123,12 +213,14 @@ function split_stages(data::AbstractVector{<:AbstractData},a::RolloutData)
   return data1,data2
 end
 
-struct DataFormatter{A,B,C,D,E<:NormStyle}
+struct DataFormatter{A,B,C,D,E<:NormStyle,F<:DataAugmentation,G<:DataRegularisation}
   pass_coords::Val{A}
   pass_features::Val{B}
   pass_new_data::Val{C}
   sampler::Sampler{D}
   norm_style::E
+  augmentation::F
+  regularisation::G
 end
 
 function DataFormatter(;
@@ -136,10 +228,20 @@ function DataFormatter(;
   pass_features=Val{true}(),
   pass_new_data=Val{false}(),
   sampler=Sampler(),
-  norm_style=NormStyle()
+  norm_style=NormStyle(),
+  augmentation=DataAugmentation(),
+  regularisation=DataRegularisation()
   )
 
-  DataFormatter(pass_coords,pass_features,pass_new_data,sampler,norm_style)
+  DataFormatter(
+    pass_coords,
+    pass_features,
+    pass_new_data,
+    sampler,
+    norm_style,
+    augmentation,
+    regularisation
+  )
 end
 
 # Constructors for the 3 formulations of Kovachki et al. (Sec. 3, Eqs. 7, 8, 9)
@@ -165,7 +267,8 @@ function FullKernelFormatter(;kwargs...)
 end
 
 function fetch_data(d::DataFormatter,args...)
-  data = _fetch_data(d,args...)
+  tdata = transform_data(d,args...)
+  data = _fetch_data(d,tdata)
   copy_data(data)
 end
 
@@ -218,6 +321,26 @@ function _fetch_data(d::DataFormatter,values::TwoStageBuckets)
   TwoStageBuckets(
     fetch_data(d,values.first_stage),
     fetch_data(d,values.second_stage),
+    values.num_clusters
+  )
+end
+
+function transform_data(d::DataFormatter,(coords,features)::NamedTuple)
+  (
+    coords = transform_data(d,coords),
+    features = transform_data(d,features)
+  )
+end
+
+function transform_data(d::DataFormatter,values::AbstractData)
+  vaug = augment(d.augmentation,values)
+  regularise(d.regularisation,vaug)
+end
+
+function transform_data(d::DataFormatter,values::TwoStageBuckets)
+  TwoStageBuckets(
+    transform_data(d,values.first_stage),
+    transform_data(d,values.second_stage),
     values.num_clusters
   )
 end

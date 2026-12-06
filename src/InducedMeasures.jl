@@ -59,6 +59,8 @@ get_src_ids(cache::GraphCache) = cache.src_ids
 get_dst_ids(cache::GraphCache) = cache.dst_ids
 get_edge_weights(cache::GraphCache) = cache.weights
 
+# it probably won't hurt, but technically when the graph is spanned by the evaluation
+# matrix, these weights should not be used while integrating (or they should all be == 1)
 function compute_weights(cache::GraphCache)
   deg = zeros(Int,num_vertices(cache))
   for d in get_dst_ids(cache)
@@ -140,37 +142,33 @@ function _integration(a::AbstractData,meas::GraphMeasure)
   scatter_data(a,meas) .* w
 end
 
-struct ProjectionMeasure{A<:NeuralProjection,B<:NeuralProjection,C<:InducedMeasure}
-  projection_in::A
-  projection_out::B
-  measure::C
+struct ProjectionMeasure{A<:NeuralProjection,B<:InducedMeasure}
+  projection::A
+  measure::B
 end
 
-function InducedMeasure(pin::NoProjection,pout::NoProjection,args...;kwargs...)
-  InducedMeasure(pin,pout,InducedMeasure(args...;kwargs...))
+function InducedMeasure(projection::NoProjection,args...;kwargs...)
+  InducedMeasure(projection,InducedMeasure(args...;kwargs...))
 end
 
-function InducedMeasure(pin::LinearProjection,pout::NoProjection,args...;message_rule=MPRule(),kwargs...)
-  graph = build_graph(pin.points;kwargs...)
-  measure = InducedMeasure(message_rule,graph)
-  ProjectionMeasure(pin,pout,measure)
+function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule(),kwargs...)
+  D = dimension(projection.points)
+  evalp = build_evaluation(projection.space,projection.points)
+  graph = WeightedGraph{D}(evalp)
+  measure = InducedMeasure(message_rule,graph;kwargs...)
+  ProjectionMeasure(projection,measure)
 end
 
-
-function InducedMeasure(pin::NeuralProjection,pout::LinearProjection,args...;message_rule=MPRule(),kwargs...)
-  graph = build_graph(pout.points;kwargs...)
-  measure = InducedMeasure(message_rule,graph)
-  ProjectionMeasure(pin,pout,measure)
-end
-
-function InducedMeasure(
-  args...;
-  projection_in=NeuralProjection(),
-  projection_out=NeuralProjection(),
-  kwargs...
-  )
-
-  InducedMeasure(projection_in,projection_out,args...;kwargs...)
+function WeightedGraph{D}(A::AbstractSparseMatrix{Tv,Ti}) where {D,Ti<:Integer,Tv<:Real}
+  msg = """
+  TODO, this function is wrong:
+  julia> meas = InducedMeasure(proj_int)
+  ERROR: AssertionError: Every vertex must have at least one incoming edge (e.g. a self-loop) for the 
+  mean-aggregation (1/degree) weighting to be well defined
+  """
+  @assert false msg
+  src_ids,dst_ids,weights = findnz(A)
+  WeightedGraph{D}(src_ids,dst_ids,weights,size(A,1))
 end
 
 get_weights(meas::ProjectionMeasure) = get_weights(meas.measure)
@@ -184,9 +182,8 @@ get_dst_ids(meas::ProjectionMeasure) = get_dst_ids(meas.measure)
 get_edge_weights(meas::ProjectionMeasure) = get_edge_weights(meas.measure)
 
 function integration(a::AbstractData,meas::ProjectionMeasure)
-  a_in = project(meas.projection_in,a)
-  out = _integration(a_in,meas.measure)
-  project(meas.projection_out,out)
+  ã = project(meas.projection,a)
+  _integration(ã,meas.measure)
 end
 
 """

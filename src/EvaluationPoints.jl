@@ -129,6 +129,8 @@ abstract type EvaluationPoints{D} end
 
 EvaluationPoints(args...) = @abstractmethod
 
+dimension(x::EvaluationPoints{D}) where D = D
+
 """
     discretise(a,x::EvaluationPoints)
 

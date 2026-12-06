@@ -125,6 +125,8 @@ export FeatureKernelFormatter
 export StateKernelFormatter
 export FullKernelFormatter
 export Sampler
+export DataAugmentation
+export DataRegularisation
 include("DataInterface.jl")
 
 export AbstractGraph
