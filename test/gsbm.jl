@@ -39,8 +39,9 @@ V = TestFESpace(Ω,reffe,conformity=:H1,dirichlet_tags="diri0")
 U = ParamTrialFESpace(V,u₀ₚ)
 
 # Define measures
-dΩ = Measure(Ω,2*order)
-dΛ = Measure(Λ,2*order)
+degree = 2*order
+dΩ = Measure(Ω,degree)
+dΛ = Measure(Λ,degree)
 nΛ = get_normal_vector(Λ)
 
 # Auxiliar variables
@@ -148,7 +149,8 @@ loss_testact = TestFESpace(Ωact,reffe,conformity=:H1,dirichlet_tags="diri0")
 loss_test = AgFEMSpace(loss_testact,aggregates)
 loss_trial = ParamTrialFESpace(loss_test,u₀ₚ)
 
-loss_style = NitscheH1(Γemb,γ,h)
+hmax = maximum(lazy_map(maximum,h(get_cell_points(Ωact))))
+loss_style = NitscheH1(Γemb,γ,hmax)
 
 proj_loss = Projection(loss_trial,points)
 proj_loss_from_int = proj_loss ∘ proj_int
@@ -166,3 +168,18 @@ pred = solve(solver,op,features,points)
 
 pred_uhμ = interpolate(out_projection,pred)
 visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
+
+##
+using Gridap.FESpaces
+
+space = loss_trial
+T = eltype(eltype(get_vector_type(space)))
+celldofs = get_fe_dof_basis(space)
+projbasis = IndicatorBasis(celldofs)
+projids = EvaluationPointsIds(points,celldofs)
+
+xref = get_cell_dof_points(celldofs)
+xphys = change_domain(xref,PhysicalDomain())
+
+cellrows = get_cell_dof_ids(space)
+cellcols = lazy_map(evaluate,projids,get_data(xphys))

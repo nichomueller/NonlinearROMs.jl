@@ -59,8 +59,6 @@ get_src_ids(cache::GraphCache) = cache.src_ids
 get_dst_ids(cache::GraphCache) = cache.dst_ids
 get_edge_weights(cache::GraphCache) = cache.weights
 
-# it probably won't hurt, but technically when the graph is spanned by the evaluation
-# matrix, these weights should not be used while integrating (or they should all be == 1)
 function compute_weights(cache::GraphCache)
   deg = zeros(Int,num_vertices(cache))
   for d in get_dst_ids(cache)
@@ -142,48 +140,83 @@ function _integration(a::AbstractData,meas::GraphMeasure)
   scatter_data(a,meas) .* w
 end
 
-struct ProjectionMeasure{A<:NeuralProjection,B<:InducedMeasure}
+"""
+    struct ProjectionMeasure{A<:LinearProjection,B<:InducedMeasure,C<:AbstractMatrix} <: InducedMeasure
+      projection::A
+      evaluation::C
+      measure::B
+    end
+
+Discretisation of the kernel integral `(K v)(x) = ∫ κ(x,y,...) v(y) dy` on a (scalar)
+FE space `V` (the integration space, `projection.space`). The data of a kernel layer
+lives at the evaluation points `projection.points`; the integral is computed on the
+DoFs of `V`:
+
+1. the inputs of `κ` and the hidden state `v` are projected onto `V`, one latent
+   channel at a time (`P = projection.projection`: points → DoFs);
+2. the integral is assembled with the mass matrix `M_ij = ∫ φ_i φ_j` of `V`, i.e.
+   `(K v)_i = Σ_j M_ij κ(y_i,y_j,...) v_j`: `measure` is the graph of the nonzeros of
+   `M` (edge `j → i` with weight `M_ij`), the messages are multiplied by the edge
+   weights and summed (no mean aggregation), and the weights are not fed to `κ`;
+3. the result, defined on the DoFs, is evaluated back at the evaluation points
+   (`evaluation`: DoFs → points).
+
+With `κ ≡ 1`, step 2 is `M v`. Note that `M` couples DoFs whose basis functions overlap,
+so the integral of step 2 is local (over the support of `φ_i`), not over `Ω`.
+"""
+struct ProjectionMeasure{A<:LinearProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
   projection::A
-  measure::B
+  evaluation::B
+  measure::C
 end
 
 function InducedMeasure(projection::NoProjection,args...;kwargs...)
-  InducedMeasure(projection,InducedMeasure(args...;kwargs...))
+  InducedMeasure(args...;kwargs...)
 end
 
 function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule(),kwargs...)
-  D = dimension(projection.points)
-  evalp = build_evaluation(projection.space,projection.points)
-  graph = WeightedGraph{D}(evalp)
-  measure = InducedMeasure(message_rule,graph;kwargs...)
-  ProjectionMeasure(projection,measure)
-end
-
-function WeightedGraph{D}(A::AbstractSparseMatrix{Tv,Ti}) where {D,Ti<:Integer,Tv<:Real}
+  P = projection.projection
   msg = """
-  TODO, this function is wrong:
-  julia> meas = InducedMeasure(proj_int)
-  ERROR: AssertionError: Every vertex must have at least one incoming edge (e.g. a self-loop) for the 
-  mean-aggregation (1/degree) weighting to be well defined
+  The integration space must be scalar-valued: each latent channel of the kernel
+  layer is projected onto it and integrated as a scalar field
   """
-  @assert false msg
-  src_ids,dst_ids,weights = findnz(A)
-  WeightedGraph{D}(src_ids,dst_ids,weights,size(A,1))
+  @check size(P,2) == num_points(projection.points) msg
+  D = dimension(projection.points)
+  M = assemble_mass(projection.space)
+  graph = WeightedGraph{D}(TData.(M))
+  measure = InducedMeasure(message_rule,graph;kwargs...)
+  evaluation = build_evaluation(projection.space,projection.points)
+  ProjectionMeasure(projection,evaluation,measure)
 end
 
 get_weights(meas::ProjectionMeasure) = get_weights(meas.measure)
 get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)
 get_coord_dims(meas::ProjectionMeasure) = get_coord_dims(meas.measure)
 
-num_vertices(meas::ProjectionMeasure) = num_vertices(meas.measure)
+num_vertices(meas::ProjectionMeasure) = num_points(meas.projection.points)
 num_edges(meas::ProjectionMeasure) = num_edges(meas.measure)
 get_src_ids(meas::ProjectionMeasure) = get_src_ids(meas.measure)
 get_dst_ids(meas::ProjectionMeasure) = get_dst_ids(meas.measure)
 get_edge_weights(meas::ProjectionMeasure) = get_edge_weights(meas.measure)
 
-function integration(a::AbstractData,meas::ProjectionMeasure)
-  ã = project(meas.projection,a)
-  _integration(ã,meas.measure)
+function gather_data(vals::AbstractData,meas::ProjectionMeasure;kwargs...)
+  v′ = project(meas.projection,vals)
+  gather_data(v′,meas.measure;permute=false)
+end
+
+function scatter_data(vals::AbstractData,meas::ProjectionMeasure;kwargs...)
+  v′ = scatter_data(meas.projection,vals)
+  C,N,K = size(v′)
+  RA,CA = size(meas.evaluation)
+  @check CA == N
+  v′mat = reshape(permutedims(v′,(2,1,3)),N,C*K)
+  Av′ = meas.evaluation*v′mat
+  permutedims(reshape(Av′,RA,C,K),(2,1,3))
+end
+
+function _integration(a::AbstractData,meas::ProjectionMeasure)
+  w = reshape(get_edge_weights(meas),1,:,1)
+  scatter_data(a .* w,meas.measure)   # Σ_j M_ij a_ij, no mean aggregation
 end
 
 """
@@ -204,7 +237,7 @@ column per endpoint (`gather`, unlike `scatter`, never accumulates, so there's
 no `op`/`dstsize` to combine src/dst into one pass -- two separate gathers are needed,
 one per endpoint, then `vcat`'d along the channel axis).
 """
-function gather_data(vals::AbstractData,meas::InducedMeasure)
+function gather_data(vals::AbstractData,meas::InducedMeasure;permute=true)
   @check size(vals,2) == num_vertices(meas) "The final dimension must match the number of graph vertices"
 
   ids_src = get_src_ids(meas)
@@ -212,11 +245,11 @@ function gather_data(vals::AbstractData,meas::InducedMeasure)
   edge_weights = get_edge_weights(meas)
   rule = get_message_rule(meas)
 
-  v′ = permutedims(vals,(1,3,2))
+  v′ = permute ? permutedims(vals,(1,3,2)) : vals
   src′ = gather(v′,ids_src)
   dst′ = gather(v′,ids_dst)
   out′ = combine_message(rule,src′,dst′;edge_weights)
-  permutedims(out′,(1,3,2))
+  permute ? permutedims(out′,(1,3,2)) : out′
 end
 
 """
@@ -242,13 +275,13 @@ path to stay off the traced call stack entirely). `scatter`'s own edge axis is
 the array's *last* dimension, not `vals`'s second (see `AbstractData`'s
 `(D,N,K)` layout), hence the `permutedims` wrapping either side of the call.
 """
-function scatter_data(vals::AbstractData,meas::InducedMeasure)
+function scatter_data(vals::AbstractData,meas::InducedMeasure;permute=true)
   @check size(vals,2) == num_edges(meas) "The number of columns in `vals` must match the number of graph edges"
   ids_dst = get_dst_ids(meas)
   d,_,k = size(vals)
-  v′ = permutedims(vals,(1,3,2))
+  v′ = permute ? permutedims(vals,(1,3,2)) : vals
   out′ = scatter(+,v′,ids_dst;dstsize=(d,k,num_vertices(meas)))
-  permutedims(out′,(1,3,2))
+  permute ? permutedims(out′,(1,3,2)) : out′
 end
 
 """

@@ -21,11 +21,16 @@ matrix-vector product is independent of whether `v` is ALSO fed as one of
 `κ_θ`'s own inputs -- that's `formatter`'s/`pass_new_data`'s concern, orthogonal
 to this one.
 """
-function kv(k,v,meas)
-  v′ = permutedims(v,(1,3,2))
+function kv(k,v,meas;permute=true)
+  v′ = permute ? permutedims(v,(1,3,2)) : v
   v′_src = gather(v′,get_src_ids(meas))
-  v_src = permutedims(v′_src,(1,3,2))
+  v_src = permute ? permutedims(v′_src,(1,3,2)) : v′_src
   _kv(k,v_src)
+end
+
+function kv(k,v,meas::ProjectionMeasure)
+  v′ = project(meas.projection,v)
+  kv(k,v′,meas.measure;permute=false)
 end
 
 """

@@ -80,6 +80,12 @@ function WeightedGraph{D}(src_ids::Vector{Ti},dst_ids::Vector{Ti},weights::Vecto
   WeightedGraph{D}(src_ids,dst_ids,weights,nvertices)
 end
 
+function WeightedGraph{D}(A::AbstractSparseMatrix{Tv,Ti}) where {D,Ti<:Integer,Tv<:Real}
+  @check size(A,1) == size(A,2) "A graph can only be built from a square matrix"
+  dst_ids,src_ids,weights = findnz(A)
+  WeightedGraph{D}(src_ids,dst_ids,weights,size(A,1))
+end
+
 num_vertices(g::WeightedGraph) = g.nvertices
 num_edges(g::WeightedGraph) = length(g.src_ids)
 get_src_ids(g::WeightedGraph) = g.src_ids
