@@ -77,8 +77,8 @@ points = EvaluationPoints(test)
 features(μ) = RolloutData(FeatureBundle((aμt(μ,times),fμt(μ,times),hμt(μ,times),gμt(μ,times))),times,2)
 output(uhμt) = RolloutData(uhμt,times,2)
 
-loss_proj = L2Projection(test,points)
-loss = ProjectionLoss(test;loss_proj)
+loss_projection = L2Projection(test,points)
+loss = ProjectionLoss(test;loss_projection)
 
 @testset "Heat equation: rollout training on a radius graph (GNO)" begin
   graph = build_graph(points;radius=1/N)

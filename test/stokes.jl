@@ -52,8 +52,8 @@ uhμ_train = solve(fesolver,feop,μ_train)
 uhμ = solve(fesolver,feop,μ)
 
 points = EvaluationPoints(test_p)
-loss_proj = Projection(test_p,points)
-loss = ProjectionLoss(test_p;loss_proj)
+loss_projection = Projection(test_p,points)
+loss = ProjectionLoss(test_p;loss_projection)
 out_projection = Projection(trial(μ),points)
 
 features(μ) = FeatureBundle((aμ(μ),gμ(μ)))

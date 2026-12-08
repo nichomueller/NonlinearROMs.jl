@@ -50,8 +50,8 @@ points = EvaluationPoints(test)
   reffe_loss = ReferenceFE(lagrangian,Float64,order)
   test_loss = TestFESpace(simplexify(model),reffe_loss;conformity=:H1,dirichlet_tags=[1,3,7])
 
-  loss_proj = L2Projection(test_loss,points)
-  loss = ProjectionLoss(test_loss;loss_proj)
+  loss_projection = L2Projection(test_loss,points)
+  loss = ProjectionLoss(test_loss;loss_projection)
 
   graph = build_graph(points;radius=1/N)
   meas = InducedMeasure(graph)

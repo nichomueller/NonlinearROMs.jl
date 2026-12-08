@@ -6,6 +6,10 @@ struct EnergyLossCache{A<:AbstractVector,B<:AbstractVector} <: LossCache
   vals::B
 end
 
+function LossCache(rows::AbstractVector,cols::AbstractVector,vals::AbstractVector)
+  EnergyLossCache(rows,cols,vals)
+end
+
 function LossCache(space::FESpace;style=H1())
   X = RBSteady._assemble_operator(style,space,space)
   rows,cols,vals = findnz(X)

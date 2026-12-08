@@ -12,7 +12,7 @@ end
 build_model(::NeuralModel,args...) = @abstractmethod
 
 _coord_dims(::KernelStyle) = 0
-_coord_dims(style::IntegralStyle) = get_coord_dims(style.measure)
+_coord_dims(style::IntegralStyle) = dimension(style.measure)
 
 function build_kernel_neural_layer(
   style::IntegralStyle,
@@ -103,7 +103,7 @@ _to_device_loss(loss) = loss
 function _to_device_loss(loss::ProjectionLoss)
   meta = loss.metadata
   dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
-  ProjectionLoss(loss.loss_proj,loss.neural_loss_proj,dev_meta)
+  ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
 end
 
 function train!(solver::NeuralSolver,train_state,dataloader,stats)

@@ -173,18 +173,20 @@ visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
 ##
 using Gridap.FESpaces
 
-space = loss_trial
-T = eltype(eltype(get_vector_type(space)))
-celldofs = get_fe_dof_basis(space)
-projbasis = IndicatorBasis(celldofs)
-projids = EvaluationPointsIds(points,celldofs)
+data,stats = NonlinearROMs.fetch_data_and_stats(solver,features_train,uh_train,points)
+NO = NonlinearROMs.build_model(solver,data)
+(in,out) = data
 
-xref = get_cell_dof_points(celldofs)
-xphys = change_domain(xref,PhysicalDomain())
+using Random
+using Lux
+rng = Random.default_rng()
+ps = Lux.initialparameters(rng,NO)
+st = Lux.initialstates(rng,NO)
+int_output = NO(in,ps,st)
 
-cellrows = get_cell_dof_ids(space)
-cellcols = lazy_map(evaluate,projids,get_data(xphys))
-
-# #
-# vals = NonlinearROMs.interp(features_train,points)
-# NonlinearROMs.dataset(vals)
+ly = NO.layers.layer_2.kernel
+x = in
+xk = NonlinearROMs.gather_data(x,ly.measure)
+k,st = evaluate(ly.kernel,xk,ps,st)
+y = kv(k,v,ly.measure)
+z = integration(y,ly.measure)
