@@ -344,16 +344,10 @@ end
 
 function get_interp(a::LazyArray{G,A}) where {G,T<:Number,A<:AbstractArray{T}}
   cache = array_cache(a)
-  lengs = map(length,a)
-  v = Vector{T}(undef,sum(lengs))
-  count = 0
+  len = length(a)
+  v = Vector{T}(undef,len)
   for j in eachindex(a)
-    aj = getindex!(cache,a,j)
-    lj = length(aj)
-    for p in 1:lj
-      v[count+p] = aj[p]
-    end
-    count += lj
+    v[j] = getindex!(cache,a,j)
   end
   return v
 end
@@ -368,6 +362,62 @@ function get_interp(a::LazyArray{G,A}) where {G,T<:Number,A<:ParamBlock{T}}
     ai = getindex!(cache,a,i)
     for j in 1:plen
       m[i,j] = param_getindex(ai,j)
+    end
+  end
+  return m
+end
+
+function get_interp(a::AbstractArray{A}) where {T<:Number,V<:AbstractVector{T},A<:ParamBlock{V}}
+  item = first(a)
+  item1 = testitem(item)
+  len = length(a)
+  plen = param_length(item)
+  llen = length(item1)
+  m = Matrix{T}(undef,len*llen,plen)
+  for (i,ai) in enumerate(a)
+    for j in 1:plen
+      aij = param_getindex(ai,j)
+      @check length(aij) == llen "All param blocks must have the same length"
+      for k in 1:llen
+        m[(i-1)*llen+k,j] = aij[k]
+      end
+    end
+  end
+  return m
+end
+
+function get_interp(a::LazyArray{G,A}) where {G,T<:Number,V<:AbstractVector{T},A<:AbstractArray{V}}
+  cache = array_cache(a)
+  lengs = map(length,a)
+  v = Vector{T}(undef,sum(lengs))
+  count = 0
+  for j in eachindex(a)
+    aj = getindex!(cache,a,j)
+    lj = length(aj)
+    for p in 1:lj
+      v[count+p] = aj[p]
+    end
+    count += lj
+  end
+  return v
+end
+
+function get_interp(a::LazyArray{G,A}) where {G,T<:Number,V<:AbstractVector{T},A<:ParamBlock{V}}
+  cache = array_cache(a)
+  item = getindex!(cache,a,1)
+  item1 = testitem(item)
+  len = length(a)
+  plen = param_length(item)
+  llen = length(item1)
+  m = Matrix{T}(undef,len*llen,plen)
+  for i in eachindex(a)
+    ai = getindex!(cache,a,i)
+    for j in 1:plen
+      aij = param_getindex(ai,j)
+      @check length(aij) == llen "All param blocks must have the same length"
+      for k in 1:llen
+        m[(i-1)*llen+k,j] = aij[k]
+      end
     end
   end
   return m

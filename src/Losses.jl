@@ -9,7 +9,7 @@ end
 function LossCache(space::FESpace;style=H1())
   X = RBSteady._assemble_operator(style,space,space)
   rows,cols,vals = findnz(X)
-  LossCache(rows,cols,vals)
+  EnergyLossCache(rows,cols,vals)
 end
 
 """
@@ -57,7 +57,7 @@ function ProjectionLoss(
 
   for proj in (loss_projection,neural_loss_projection)
     if isa(proj,LinearProjection)
-      @check space === proj.space
+      @check _is_compatible(space,proj.space)
     end
   end
   metadata = LossCache(space;kwargs...)
@@ -193,3 +193,8 @@ meanₚ(a) = a
 meanₚ(a::ParamBlock) = mean(a.data)
 
 get_tstep(tgrid,count::Integer,step::Integer) = tgrid[count:count+step-1]
+
+_is_compatible(f::FESpace,g::FESpace) = f === g 
+_is_compatible(f::AbstractTrialFESpace,g::FESpace) = _is_compatible(get_fe_space(f),g)
+_is_compatible(f::FESpace,g::AbstractTrialFESpace) = _is_compatible(f,get_fe_space(g))
+_is_compatible(f::AbstractTrialFESpace,g::AbstractTrialFESpace) = _is_compatible(get_fe_space(f),get_fe_space(g))

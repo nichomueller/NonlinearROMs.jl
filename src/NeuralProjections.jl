@@ -103,15 +103,6 @@ end
 # projection matrix: evaluation point ids → values at space DoFs
 
 function build_projection(space::FESpace,points::EvaluationPoints)
-  cspace = _constrained_space(space)
-  isnothing(cspace) && return _build_projection(space,points)
-  # constrained spaces (e.g. AgFEM): the master DoFs are a subset of the DoFs of
-  # the underlying space, so we project there and keep the master rows
-  P = _build_projection(cspace.space,points)
-  _master_restriction(cspace) * P
-end
-
-function _build_projection(space::FESpace,points::EvaluationPoints)
   T = eltype2(get_vector_type(space))
   trian = get_triangulation(space)
   celldofs = get_fe_dof_basis(space)
@@ -152,17 +143,27 @@ function _build_projection(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
 end
 
+function build_projection(space::FESpaceWithLinearConstraints,points::EvaluationPoints)
+  T = eltype2(get_vector_type(space))
+  P = build_projection(space.space,points)
+  mDOF_to_DOF = space.mDOF_to_DOF
+  n_mDOFs = length(mDOF_to_DOF)
+  n_DOFs = num_dofs(space.space)
+  @check n_mDOFs == num_dofs(space)
+  I = collect(1:n_mDOFs)
+  J = collect(mDOF_to_DOF)
+  V = ones(T,n_mDOFs)
+  restriction = sparse(I,J,V,n_mDOFs,n_DOFs)
+  restriction * P
+end
+
+function build_projection(space::AbstractTrialFESpace,points::EvaluationPoints)
+  build_projection(get_fe_space(space),points)
+end
+
 # evaluation matrix: space DoFs → values at evaluation points
 
 function build_evaluation(space::FESpace,points::EvaluationPoints)
-  cspace = _constrained_space(space)
-  isnothing(cspace) && return _build_evaluation(space,points)
-  # constrained spaces: u = C ū, with ū the master DoFs
-  E = _build_evaluation(cspace.space,points)
-  E * _constraint_matrix(cspace)
-end
-
-function _build_evaluation(space::FESpace,points::EvaluationPoints)
   T = eltype2(get_vector_type(space))
   trian = get_triangulation(space)
   basis = get_fe_basis(space)
@@ -205,39 +206,26 @@ function _build_evaluation(space::FESpace,points::EvaluationPoints)
   return sparse(I,J,V,m,n)
 end
 
-# spaces with linear constraints (e.g. AgFEM): get_cell_dof_ids returns the
-# master DoFs of each cell, while get_fe_dof_basis/get_fe_basis are those of the
-# underlying space, so the cell-wise loops must run on the underlying space
-
-_constrained_space(f::SingleFieldFESpace) = nothing
-_constrained_space(f::FESpaces.FESpaceWithLinearConstraints) = f
-_constrained_space(f::TrialFESpace) = _constrained_space(f.space)
-_constrained_space(f::ParamFESpaces.UnEvalTrialFESpace) = _constrained_space(f.space)
-_constrained_space(f::ParamFESpaces.TrialParamFESpace) = _constrained_space(f.space)
-
-# mDOF → DOF selection: n_mDOFs × n_DOFs (Dirichlet ids past the free ones)
-function _master_restriction(f::FESpaces.FESpaceWithLinearConstraints)
-  mDOF_to_DOF = f.mDOF_to_DOF
-  n_mDOFs = length(mDOF_to_DOF)
-  n_DOFs = num_dofs(f.space)
-  @check n_mDOFs == num_dofs(f)
-  T = eltype(f.DOF_to_coeffs.data)
-  sparse(collect(1:n_mDOFs),collect(mDOF_to_DOF),ones(T,n_mDOFs),n_mDOFs,n_DOFs)
-end
-
-# DOF ← mDOFs constraints: n_DOFs × n_mDOFs
-function _constraint_matrix(f::FESpaces.FESpaceWithLinearConstraints)
-  DOF_to_mDOFs = f.DOF_to_mDOFs
-  DOF_to_coeffs = f.DOF_to_coeffs
+function build_evaluation(space::FESpaceWithLinearConstraints,points::EvaluationPoints)
+  E = build_evaluation(space.space,points)
+  DOF_to_mDOFs = space.DOF_to_mDOFs
+  DOF_to_coeffs = space.DOF_to_coeffs
   n_DOFs = length(DOF_to_mDOFs)
-  n_mDOFs = length(f.mDOF_to_DOF)
+  n_mDOFs = length(space.mDOF_to_DOF)
   I = similar(DOF_to_mDOFs.data,Int)
   for DOF in 1:n_DOFs
     for q in DOF_to_mDOFs.ptrs[DOF]:DOF_to_mDOFs.ptrs[DOF+1]-1
       I[q] = DOF
     end
   end
-  sparse(I,collect(DOF_to_mDOFs.data),DOF_to_coeffs.data,n_DOFs,n_mDOFs)
+  J = collect(DOF_to_mDOFs.data)
+  V = collect(DOF_to_coeffs.data)
+  constraint = sparse(I,J,V,n_DOFs,n_mDOFs)
+  E * constraint
+end
+
+function build_evaluation(space::AbstractTrialFESpace,points::EvaluationPoints)
+  build_evaluation(get_fe_space(space),points)
 end
 
 function num_dofs(space::FESpace)

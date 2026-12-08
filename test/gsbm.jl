@@ -152,8 +152,9 @@ loss_trial = ParamTrialFESpace(loss_test,u₀ₚ)
 hmax = maximum(lazy_map(maximum,h(get_cell_points(Ωact))))
 loss_style = NitscheH1(Γemb,γ,hmax)
 
-proj_loss = Projection(loss_trial,points)
+proj_loss = Projection(loss_trial(μ_train),points)
 proj_loss_from_int = proj_loss ∘ proj_int
+loss = ProjectionLoss(proj_loss,proj_loss_from_int,loss_trial;style=loss_style)
 
 # 5) 
 
@@ -163,7 +164,7 @@ out_projection = Projection(U(μ),points)
 
 model = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
 solver = NeuralSolver(model;epochs=200,loss,print_every=50)
-op = neural_operator(solver,features_train,uhμ_train,points)
+op = neural_operator(solver,features_train,uh_train,points)
 pred = solve(solver,op,features,points)
 
 pred_uhμ = interpolate(out_projection,pred)
@@ -183,3 +184,7 @@ xphys = change_domain(xref,PhysicalDomain())
 
 cellrows = get_cell_dof_ids(space)
 cellcols = lazy_map(evaluate,projids,get_data(xphys))
+
+# #
+# vals = NonlinearROMs.interp(features_train,points)
+# NonlinearROMs.dataset(vals)

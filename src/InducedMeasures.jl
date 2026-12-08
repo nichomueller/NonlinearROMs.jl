@@ -96,16 +96,16 @@ function _integration(a::AbstractData,meas::InducedMeasure)
 end
 
 """
-    struct GenericInducedMeasure{A<:MPRule,B,C}
+    struct GenericInducedMeasure{A<:MPRule,B<:AbstractGraph,C} <: InducedMeasure
       rule::A
-      weights::B
-      metadata::C
+      graph::B
+      weights::C
     end
 """
-struct GenericInducedMeasure{A<:MPRule,B,C<:GraphCache} <: InducedMeasure
+struct GenericInducedMeasure{A<:MPRule,B<:AbstractGraph,C} <: InducedMeasure
   rule::A
-  weights::B
-  metadata::C
+  graph::B
+  weights::C
 end
 
 function InducedMeasure(rule::MPRule,graph::AbstractGraph)

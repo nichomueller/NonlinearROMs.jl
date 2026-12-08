@@ -43,7 +43,7 @@ struct ScaledAugmentation{N,T<:Real} <: DataAugmentation
 end
 
 DataAugmentation(scales::Tuple{Vararg{Real}}) = ScaledAugmentation(scales)
-DataAugmentation(scales::Real...) = ScaledAugmentation(scales)
+DataAugmentation(scale::Real,args::Real...) = ScaledAugmentation((scale,args...))
 DataAugmentation(scales::AbstractVector) = DataAugmentation((scales...))
 DataAugmentation(scale::Real) = ScaledAugmentation((scale,))
 
@@ -79,7 +79,7 @@ struct NoRegularisation <: DataRegularisation end
 DataRegularisation(args...) = NoRegularisation()
 DataRegularisation(::Nothing) = NoRegularisation()
 
-regularise(::NoRegularisation,x::AbstractArray) = x
+regularise(::NoRegularisation,x::AbstractData) = x
 
 struct AdditiveNoiseRegularisation <: DataRegularisation
   noise_level::Real

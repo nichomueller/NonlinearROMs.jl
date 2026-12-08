@@ -345,7 +345,7 @@ end
 
 function fetch_output(solver::NeuralSolver,output,points::EvaluationPoints)
   proj(l,a) = a 
-  proj(l::ProjectionLoss,a) = project(l.loss_proj,a)
+  proj(l::ProjectionLoss,a) = project(l.loss_projection,a)
   targets = discretise(output,points)
   out_data = fetch_data(solver,targets)
   proj(get_loss(solver),out_data)
