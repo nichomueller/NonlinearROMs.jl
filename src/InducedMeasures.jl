@@ -64,15 +64,7 @@ get_src_ids(meas::InducedMeasure) = get_src_ids(get_graph(meas))
 get_dst_ids(meas::InducedMeasure) = get_dst_ids(get_graph(meas))
 get_edge_weights(meas::InducedMeasure) = get_edge_weights(get_graph(meas))
 
-function integration(a::AbstractData,meas::InducedMeasure)
-  msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
-  @check size(a,2) == num_edges(meas) msg
-  _integration(a,meas)
-end
-
-function _integration(a::AbstractData,meas::InducedMeasure)
-  @notimplemented
-end
+integration(a::AbstractData,meas::InducedMeasure) = @abstractmethod
 
 """
     struct GraphMeasure{A<:MPRule,B<:AbstractGraph,C} <: InducedMeasure
@@ -105,7 +97,9 @@ get_message_rule(meas::GraphMeasure) = meas.rule
 get_graph(meas::GraphMeasure) = meas.graph
 get_weights(meas::GraphMeasure) = meas.weights
 
-function _integration(a::AbstractData,meas::GraphMeasure)
+function integration(a::AbstractData,meas::GraphMeasure)
+  msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
+  @check size(a,2) == num_edges(meas) msg
   w = get_weights(meas)
   scatter_data(a,meas) .* w
 end
@@ -163,22 +157,11 @@ get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)
 get_graph(meas::ProjectionMeasure) = get_graph(meas.measure)
 get_weights(meas::ProjectionMeasure) = get_weights(meas.measure)
 
-function gather_data(vals::AbstractData,meas::ProjectionMeasure)
-  g = meas.measure
-  v′ = permutedims(_to_dofs(meas,vals),(1,3,2))
-  src′ = gather(v′,get_src_ids(g))
-  dst′ = gather(v′,get_dst_ids(g))
-  out′ = combine_message(get_message_rule(g),src′,dst′)
-  permutedims(out′,(1,3,2))
-end
-
-function scatter_data(vals::AbstractData,meas::ProjectionMeasure)
-  _to_points(meas,scatter_data(vals,meas.measure))
-end
-
-function _integration(a::AbstractData,meas::ProjectionMeasure)
+function integration(a::AbstractData,meas::ProjectionMeasure)
+  msg = "Integrand must be of size (latent_dim, num_edges, num_samples), where num_edges == $(num_edges(meas)); got size $(size(a))"
+  @check size(a,2) == num_edges(meas) msg
   w = reshape(TData.(get_edge_weights(meas)),1,:,1)
-  scatter_data(a .* w,meas) # no mean aggregation
+  _to_points(meas,scatter_data(a .* w,meas.measure))
 end
 
 """
@@ -199,7 +182,7 @@ column per endpoint (`gather`, unlike `scatter`, never accumulates, so there's
 no `op`/`dstsize` to combine src/dst into one pass -- two separate gathers are needed,
 one per endpoint, then `vcat`'d along the channel axis).
 """
-function gather_data(vals::AbstractData,meas::InducedMeasure;permute=true)
+function gather_data(vals::AbstractData,meas::InducedMeasure)
   @check size(vals,2) == num_vertices(meas) "The final dimension must match the number of graph vertices"
 
   ids_src = get_src_ids(meas)
@@ -207,11 +190,15 @@ function gather_data(vals::AbstractData,meas::InducedMeasure;permute=true)
   edge_weights = get_edge_weights(meas)
   rule = get_message_rule(meas)
 
-  v′ = permute ? permutedims(vals,(1,3,2)) : vals
+  v′ = permutedims(vals,(1,3,2))
   src′ = gather(v′,ids_src)
   dst′ = gather(v′,ids_dst)
   out′ = combine_message(rule,src′,dst′;edge_weights)
-  permute ? permutedims(out′,(1,3,2)) : out′
+  permutedims(out′,(1,3,2))
+end
+
+function gather_data(a::AbstractData,meas::ProjectionMeasure)
+  gather_data(_to_dofs(meas,a),meas.measure)
 end
 
 """
@@ -219,7 +206,7 @@ end
 
 Sums `vals` (one column per edge, in `edges(g)` order; leading axes = channels) into
 its destination vertex: `out[...,dst(e_k)] += vals[...,k]`. The shared building block
-behind both the uniform-mean aggregation used by `_integration(a,::AbstractGraph)`
+behind both the uniform-mean aggregation used by `integration(a,::AbstractGraph)`
 (plain GNO) and the softmax-weighted aggregation in `attention`/`AttentionKernel`
 (HAMLET): the only difference between the two is what's summed -- `vals` itself for a
 fixed `1/degree` weight, or `α .* vals` for a learned, data-dependent one.
@@ -237,13 +224,13 @@ path to stay off the traced call stack entirely). `scatter`'s own edge axis is
 the array's *last* dimension, not `vals`'s second (see `AbstractData`'s
 `(D,N,K)` layout), hence the `permutedims` wrapping either side of the call.
 """
-function scatter_data(vals::AbstractData,meas::InducedMeasure;permute=true)
+function scatter_data(vals::AbstractData,meas::InducedMeasure)
   @check size(vals,2) == num_edges(meas) "The number of columns in `vals` must match the number of graph edges"
   ids_dst = get_dst_ids(meas)
   d,_,k = size(vals)
-  v′ = permute ? permutedims(vals,(1,3,2)) : vals
+  v′ = permutedims(vals,(1,3,2))
   out′ = scatter(+,v′,ids_dst;dstsize=(d,k,num_vertices(meas)))
-  permute ? permutedims(out′,(1,3,2)) : out′
+  permutedims(out′,(1,3,2))
 end
 
 """

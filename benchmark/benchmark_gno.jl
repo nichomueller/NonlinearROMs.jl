@@ -11,7 +11,7 @@ using GridapSolvers
 using GridapSolvers.LinearSolvers
 using NonlinearROMs
 
-using NonlinearROMs: TData,ZScore,_integration,_kv,build_model
+using NonlinearROMs: TData,ZScore,integration,_kv,build_model
 
 println("==========================================================")
 println("   NonlinearROMs.jl - Kernel Operator Benchmarks")
@@ -71,8 +71,8 @@ println("\n2. Graph message gathering (gather_data, PlainMP):")
 b_gather = @benchmark gather_data($fixed_data,$meas)
 display(b_gather)
 
-println("\n3. Graph message integration (_integration = scatter_data + weighting):")
-b_integ = @benchmark _integration($edge_msgs,$meas)
+println("\n3. Graph message integration (integration = scatter_data + weighting):")
+b_integ = @benchmark integration($edge_msgs,$meas)
 display(b_integ)
 
 println("\n4a. Kernel-state product _kv (Full-Matrix $D_hid x $D_hid per edge):")

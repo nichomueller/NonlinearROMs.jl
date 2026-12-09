@@ -11,7 +11,7 @@ function LossCache(rows::AbstractVector,cols::AbstractVector,vals::AbstractVecto
 end
 
 function LossCache(space::FESpace;style=H1())
-  X = RBSteady._assemble_operator(style,space,space)
+  X = assemble_extended_operator(style,space)
   rows,cols,vals = findnz(X)
   EnergyLossCache(rows,cols,vals)
 end
@@ -80,6 +80,9 @@ end
 
 const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
 
+# must defer to unsafe_apply_loss to avoid check on size of y and ŷ
+(loss::ProjectionLoss)(ŷ,y) = Lux.unsafe_apply_loss(loss,ŷ,y)
+
 function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
   projection_y = y # project(loss.loss_projection,y) this should be run before the training
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
@@ -89,6 +92,7 @@ end
 function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
   projection_y = y # project(loss.loss_projection,y) this should be run before the training
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
+  @check size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(projection_y))"
   projection_e = projection_ŷ .- projection_y
   @unpack rows,cols,vals = loss.metadata
   D,N,K = size(projection_e)
@@ -122,6 +126,8 @@ end
 function Lux.unsafe_apply_loss(loss::PhysicsInformedLoss,ŷ,y)
   Lux.unsafe_apply_loss(loss.loss,ŷ,y) + loss.λ * loss.physical_loss(ŷ)
 end
+
+(loss::PhysicsInformedLoss)(ŷ,y) = loss.loss(ŷ,y) + loss.λ * loss.physical_loss(ŷ)
 
 function get_physical_loss(op::ParamFEOperator,loss::AbstractLossFunction,args...;kwargs...)
   proj = Projection(get_trial(op))

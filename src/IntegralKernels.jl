@@ -338,12 +338,13 @@ end
 # reconstructs the (dout x din) matrix flattened into k's first axis and applies it to v
 function _kv(k::AbstractData,v::AbstractData)
   din,n2,n3 = size(v)
-  kdim = size(k,1)
+  kdim,k2,k3 = size(k)
+  @check k2 == n2 && k3 == n3
   if kdim == din
     return k .* v
   else
     dout = div(kdim,din)
-    k_r = reshape(k,dout,din,size(k,2),size(k,3))
+    k_r = reshape(k,dout,din,n2,n3)
     v_r = reshape(v,1,din,n2,n3)
     return dropdims(sum(k_r .* v_r,dims=2),dims=2)
   end

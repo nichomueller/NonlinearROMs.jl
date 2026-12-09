@@ -1,3 +1,4 @@
+using DrWatson
 using GridapROMs 
 using GridapROMs.RBSteady
 using Gridap
@@ -79,7 +80,7 @@ function a(μ,u,v)
     ∫( (meanᵧ(αp,∇(v))⋅jump(αp*nΛ))*mᵧ )dΛ +
     ∫( (γ/h*abs(jump(αp)))*(meanᵧ(αp,sᵤ¹(μ,v)))*mᵧ )dΛ +
     ∫( βᵤ*αpₛ*( h*(jump(nΛ⋅∇(u))*jump(nΛ⋅∇(v))) +
-    h3*(jump((nΛ⋅∇∇(u))⋅nΛ)*jump((nΛ⋅∇∇(v))⋅nΛ)) ) )dΛ
+    h3*((nΛ.⁺⋅jump(nΛ⋅∇∇(u)))⋅(nΛ.⁺⋅jump(nΛ⋅∇∇(v)))) ) )dΛ
   )
 end
 
@@ -162,40 +163,11 @@ out_projection = Projection(U(μ),points)
 
 # neural operator workflow
 
-model = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
-solver = NeuralSolver(model;epochs=200,loss,print_every=50)
+model = KernelNeuralModel(meas;hidden_layers=(64,64,64,64),activation=tanh)
+solver = NeuralSolver(model;epochs=1000,loss,print_every=50)
 op = neural_operator(solver,features_train,uh_train,points)
 pred = solve(solver,op,features,points)
 
-pred_uhμ = interpolate(out_projection,pred)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gno")
-
-##
-using Gridap.FESpaces
-
-data,stats = NonlinearROMs.fetch_data_and_stats(solver,features_train,uh_train,points)
-NO = NonlinearROMs.build_model(solver,data)
-(in,out) = data
-
-using Random
-using Lux
-rng = Random.default_rng()
-ps = Lux.initialparameters(rng,NO)
-st = Lux.initialstates(rng,NO)
-int_output = NO(in,ps,st)
-
-ly = NO.layers.layer_2.kernel
-x = in
-xk = NonlinearROMs.gather_data(x,ly.measure)
-# meas = ly.measure
-# gr = meas.measure
-# v′ = permutedims(NonlinearROMs._to_dofs(meas,x),(1,3,2))
-# src′ = NNlib.gather(v′,NonlinearROMs.get_src_ids(gr))
-# dst′ = NNlib.gather(v′,NonlinearROMs.get_dst_ids(gr))
-# out′ = NonlinearROMs.combine_message(NonlinearROMs.get_message_rule(gr),src′,dst′)
-# permutedims(out′,(1,3,2))
-ps = Lux.initialparameters(rng,ly.kernel)
-st = Lux.initialstates(rng,ly.kernel)
-k,st = evaluate(ly.kernel,xk,ps,st)
-y = kv(k,v,ly.measure)
-z = integration(y,ly.measure)
+pred_uh = NonlinearROMs.interpolate(out_projection,pred)
+dir = datadir("gsbm")
+visualise(dir,uh,pred_uh;variable_name="uh_gno")

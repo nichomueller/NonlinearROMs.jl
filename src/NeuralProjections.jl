@@ -527,8 +527,12 @@ function assemble_lumped_mass(V::SingleFieldFESpace)
 end
 
 function assemble_mass(V::SingleFieldFESpace)
-  M = RBSteady._assemble_operator(L2(),V,V)
-  i,j,v = findnz(M)
+  assemble_extended_operator(L2(),V)
+end
+
+function assemble_extended_operator(style::AssembleOperator,V::SingleFieldFESpace)
+  A = RBSteady._assemble_operator(style,V,V)
+  i,j,v = findnz(A)
   for k in num_free_dofs(V)+1:num_dofs(V)
     push!(i,k)
     push!(j,k)

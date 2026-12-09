@@ -154,8 +154,6 @@ export NoProjection
 export LinearProjection
 export EvaluationPointsIds
 export build_projection
-export interpolate
-export project
 include("NeuralProjections.jl")
 
 export ProjectionLoss
