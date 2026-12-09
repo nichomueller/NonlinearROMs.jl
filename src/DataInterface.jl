@@ -213,7 +213,7 @@ function split_stages(data::AbstractVector{<:AbstractData},a::RolloutData)
   return data1,data2
 end
 
-struct DataFormatter{A,B,C,D,E<:NormStyle,F<:DataAugmentation,G<:DataRegularisation}
+struct DataFormatter{A,B,C,D,E<:NormalisationStyle,F<:DataAugmentation,G<:DataRegularisation}
   pass_coords::Val{A}
   pass_features::Val{B}
   pass_new_data::Val{C}
@@ -228,7 +228,7 @@ function DataFormatter(;
   pass_features=Val{true}(),
   pass_new_data=Val{false}(),
   sampler=Sampler(),
-  norm_style=NormStyle(),
+  norm_style=NormalisationStyle(),
   augmentation=DataAugmentation(),
   regularisation=DataRegularisation()
   )

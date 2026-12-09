@@ -49,7 +49,7 @@ running hidden state are fed to the kernel network ``\kappa_\theta``.
 ## Normalisation
 
 Inputs and outputs are normalised before training, and predictions are
-denormalised after evaluation. The recipe is a `NormStyle`, passed to the
+denormalised after evaluation. The recipe is a `NormalisationStyle`, passed to the
 [`DataFormatter`](@ref) as `norm_style`, which picks one score style for each of
 the coordinates, the features and the outputs:
 

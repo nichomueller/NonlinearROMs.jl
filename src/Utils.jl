@@ -408,7 +408,7 @@ for f in (:normalise!,:denormalise!)
 end
 
 """
-    struct NormStyle{A<:NamedTuple,B<:ScoreStyle}
+    struct NormalisationStyle{A<:NamedTuple,B<:ScoreStyle}
       input_style::A
       output_style::B
       normalise::Bool
@@ -416,16 +416,16 @@ end
 
 Recipe for a [`Normalisation`](@ref): which [`ScoreStyle`](@ref) to apply to the
 coordinates, the features and the output values, and whether to normalise at all.
-Not to be confused with `GridapROMs.NormStyle`, the supertype of the `ℓ2`/`L2`/`H1`
+Not to be confused with `GridapROMs.NormalisationStyle`, the supertype of the `ℓ2`/`L2`/`H1`
 norms used by [`ProjectionLoss`](@ref).
 """
-struct NormStyle{A<:NamedTuple,B<:ScoreStyle}
+struct NormalisationStyle{A<:NamedTuple,B<:ScoreStyle}
   input_style::A
   output_style::B
   normalise::Bool
 end
 
-function NormStyle(;
+function NormalisationStyle(;
   coords_style=RScoreStyle(),
   features_style=ZScoreStyle(),
   output_style=ZScoreStyle(),
@@ -433,7 +433,7 @@ function NormStyle(;
   )
 
   input_style = (coords=coords_style,features=features_style)
-  NormStyle(input_style,output_style,normalise)
+  NormalisationStyle(input_style,output_style,normalise)
 end
 
 struct Normalisation{A<:NamedScores,B<:AbstractScore}
@@ -441,7 +441,7 @@ struct Normalisation{A<:NamedScores,B<:AbstractScore}
   output_score::B
 end
 
-function Normalisation(style::NormStyle,(input,output))
+function Normalisation(style::NormalisationStyle,(input,output))
   if !style.normalise
     # Return no-op scores without mutating input or output tensors
     input_score = Score(style.input_style,map(_ -> nothing,input))

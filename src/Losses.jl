@@ -94,14 +94,7 @@ function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
   @check size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(projection_y))"
   projection_e = projection_ŷ .- projection_y
-  @unpack rows,cols,vals = loss.metadata
-  D,N,K = size(projection_e)
-  sp = (1,K,N*D)
-  w = reshape(vals,1,1,length(vals))
-  projection_ep = reshape(permutedims(projection_e,(3,2,1)),sp)
-  projection_ep′ = gather(projection_ep,cols)
-  projection_normed_ep = scatter(+,projection_ep′ .* w,rows;dstsize=sp)
-  return sum(projection_ep .* projection_normed_ep) / K
+  _energy_mul(projection_e,loss.metadata)
 end
 
 # physics-informed
@@ -201,6 +194,32 @@ end
 
 meanₚ(a) = a
 meanₚ(a::ParamBlock) = mean(a.data)
+
+function _energy_mul(err,metadata::EnergyLossCache)
+  @unpack rows,cols,vals = metadata
+  D,N,K = size(err)
+  sp = (1,K,N*D)
+  w = reshape(vals,1,1,length(vals))
+  perr = reshape(permutedims(err,(3,2,1)),sp)
+  perr′ = gather(perr,cols)
+  Xperr = scatter(+,perr′ .* w,rows;dstsize=sp)
+  return sum(perr .* Xperr) / K
+end
+
+function _energy_mul(err,metadata::EnergyLossCache{A,<:AbstractParamVector}) where A
+  @unpack rows,cols,vals = metadata
+  D,N,K = size(err)
+  sp = (1,K,N*D)
+  np = param_length(data)
+  # one norm matrix per sample: column l of vals.data must be the matrix of the
+  # l-th sample of the batch, i.e. the batch must be the full, unshuffled set
+  @check np == K "the parametric norm has $np samples, but the batch has $K: per-sample norms require batchsize == number of samples and no shuffling"
+  w = reshape(permutedims(vals.data),1,np,:)
+  perr = reshape(permutedims(err,(3,2,1)),sp)
+  perr′ = gather(perr,cols)
+  Xperr = scatter(+,perr′ .* w,rows;dstsize=sp)
+  return sum(perr .* Xperr) / K
+end
 
 get_tstep(tgrid,count::Integer,step::Integer) = tgrid[count:count+step-1]
 

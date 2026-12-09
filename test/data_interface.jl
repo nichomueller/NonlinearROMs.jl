@@ -11,7 +11,7 @@ using GridapSolvers
 using GridapSolvers.LinearSolvers
 using NonlinearROMs
 
-using NonlinearROMs: TData,MScore,ZScore,RScore,NormStyle,Normalisation,TwoStageBuckets,normalise!,denormalise!
+using NonlinearROMs: TData,MScore,ZScore,RScore,NormalisationStyle,Normalisation,TwoStageBuckets,normalise!,denormalise!
 using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
 
 @testset "DataInterface & Normalisation" begin
@@ -114,20 +114,20 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     @test length(mstats_mc.scale) == 2
     @test maximum(abs,view(mc_data,2,:,:)) ≈ 1.0f0 atol=1e-5
 
-    # NormStyle(;normalise=false) leaves inputs and outputs untouched
+    # NormalisationStyle(;normalise=false) leaves inputs and outputs untouched
     coords_raw = rand(TData,2,N,K) .* 5.0f0 .+ 2.0f0
     feats_raw = rand(TData,2,N,K) .* 10.0f0 .+ 3.0f0
     vals_raw = rand(TData,1,N,K) .* 7.0f0 .+ 4.0f0
     in_raw = (coords=copy(coords_raw),features=copy(feats_raw))
     out_raw = copy(vals_raw)
-    ns_off = NormStyle(;normalise=false)
+    ns_off = NormalisationStyle(;normalise=false)
     stats_off = Normalisation(ns_off,(in_raw,out_raw))
     @test (in_raw.coords ≈ coords_raw) && (in_raw.features ≈ feats_raw) && (out_raw ≈ vals_raw)
     normalise!(in_raw,stats_off)
     denormalise!(out_raw,stats_off)
     @test (in_raw.coords ≈ coords_raw) && (in_raw.features ≈ feats_raw) && (out_raw ≈ vals_raw)
     
-    # NormStyle(;normalise=false) also leaves TwoStageBuckets inputs and outputs untouched
+    # NormalisationStyle(;normalise=false) also leaves TwoStageBuckets inputs and outputs untouched
     f1_raw = rand(TData,2,N,K) .* 3.0f0 .+ 1.0f0
     f2_raw = rand(TData,2,N,K) .* 3.0f0 .+ 2.0f0
     b1_raw = rand(TData,1,N,K) .* 5.0f0 .+ 1.0f0

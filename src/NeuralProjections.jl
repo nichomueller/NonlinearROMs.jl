@@ -540,3 +540,13 @@ function assemble_extended_operator(style::AssembleOperator,V::SingleFieldFESpac
   end
   sparse(i,j,v,num_dofs(V),num_dofs(V))
 end
+
+function RBSteady.get_l2_form(U::SingleFieldFESpace,V::SBMFESpace)
+  dΩ = RBSteady._meas(U,V)
+  return (u,v) -> ∫(V.α*v⋅u)dΩ
+end
+
+function RBSteady.get_h1_form(U::SingleFieldFESpace,V::SBMFESpace)
+  dΩ = RBSteady._meas(U,V)
+  return (u,v) -> ∫(V.α*(v⋅u + ∇(v)⊙∇(u)))dΩ
+end

@@ -271,6 +271,53 @@ end
 pfloat(A::GenericParamBlock) = GenericParamBlock(float.(A.data))
 pfloat(A::TrivialParamBlock) = TrivialParamBlock(float(A.data),A.plength)
 
+# SBM space
+
+struct SBMFESpace{A<:FESpace,B} <: SingleFieldFESpace
+  space::A
+  α::B
+end
+
+FESpaces.ConstraintStyle(::Type{<:SBMFESpace{A}}) where A = ConstraintStyle(A)
+FESpaces.get_free_dof_ids(f::SBMFESpace) = get_free_dof_ids(f.space)
+FESpaces.get_vector_type(f::SBMFESpace) = get_vector_type(f.space)
+CellData.get_triangulation(f::SBMFESpace) = get_triangulation(f.space)
+FESpaces.get_cell_dof_ids(f::SBMFESpace) = get_cell_dof_ids(f.space)
+FESpaces.get_fe_basis(f::SBMFESpace) = get_fe_basis(f.space)
+FESpaces.get_fe_dof_basis(f::SBMFESpace) = get_fe_dof_basis(f.space)
+FESpaces.get_cell_constraints(f::SBMFESpace) = get_cell_constraints(f.space)
+FESpaces.get_cell_isconstrained(f::SBMFESpace) = get_cell_isconstrained(f.space)
+FESpaces.get_dirichlet_dof_ids(f::SBMFESpace) = get_dirichlet_dof_ids(f.space)
+FESpaces.num_dirichlet_tags(f::SBMFESpace) = num_dirichlet_tags(f.space)
+FESpaces.get_dirichlet_dof_tag(f::SBMFESpace) = get_dirichlet_dof_tag(f.space)
+FESpaces.get_dof_value_type(f::SBMFESpace) = get_dof_value_type(f.space)
+FESpaces.get_dirichlet_dof_values(f::SBMFESpace) = get_dirichlet_dof_values(f.space)
+
+function FESpaces.scatter_free_and_dirichlet_values(
+  f::SBMFESpace,
+  free_values,
+  dirichlet_values
+  )
+
+  scatter_free_and_dirichlet_values(f.space,free_values,dirichlet_values)
+end
+
+function FESpaces.gather_free_and_dirichlet_values!(
+  free_values,
+  dirichlet_values,
+  f::SBMFESpace,
+  cell_vals
+  )
+
+  gather_free_and_dirichlet_values!(free_values,dirichlet_values,f.space,cell_vals)
+end
+
+function Arrays.evaluate(f::SBMFESpace,args...)
+  SBMFESpace(evaluate(f.space,args...),f.α(args...))
+end
+
+(f::SBMFESpace)(args...) = evaluate(f,args...)
+
 # compat 
 
 function CellData.CellField(f::AbstractArray{<:ParamBlock},trian::Triangulation,domain_style::DomainStyle)

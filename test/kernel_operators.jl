@@ -16,7 +16,7 @@ using GridapSolvers
 using GridapSolvers.LinearSolvers
 using NonlinearROMs
 
-using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_weights,_kv,build_model,assemble_norm,get_formatter
+using NonlinearROMs: TData,NormalisationStyle,MultipleMeasure,num_coords,num_edges,get_weights,_kv,build_model,assemble_norm,get_formatter
 
 @testset "Kernel Neural Operators" begin
 
@@ -140,7 +140,7 @@ using NonlinearROMs: TData,NormStyle,MultipleMeasure,num_coords,num_edges,get_we
     end
 
     # NeuralSolver must propagate norm_style and sampler from KernelNeuralModel's formatter
-    ns_custom = NormStyle(;output_style=MScoreStyle())
+    ns_custom = NormalisationStyle(;output_style=MScoreStyle())
     gno_ns = KernelNeuralModel(gspace;formatter=FeatureKernelFormatter(;norm_style=ns_custom))
     slv_ns = NeuralSolver(gno_ns;epochs=1,verbose=false)
     @test get_formatter(slv_ns).norm_style.output_style isa MScoreStyle

@@ -100,6 +100,7 @@ export Standard
 export WeightStrategy
 export RefWeightStrategy
 export ParameterTrajectories
+export SBMFESpace
 export level_set
 export compute_weights
 export distance
