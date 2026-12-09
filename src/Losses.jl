@@ -18,6 +18,11 @@ end
 
 const ParamEnergyLossCache{A<:AbstractVector,B<:AbstractParamVector} = EnergyLossCache{A,B}
 
+struct BatchEnergyLossCache{A<:AbstractVector} <: LossCache
+  rows::A
+  cols::A
+end
+
 """
     struct ProjectionLoss{A<:NeuralProjection,B<:NeuralProjection,C} <: AbstractLossFunction
       loss_projection::A 
@@ -83,6 +88,24 @@ end
 const ProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:LossCache}
 
 const ParamProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:ParamEnergyLossCache}
+
+const BatchProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = ProjectionLoss{A,B,<:BatchEnergyLossCache}
+
+# due to batching, we cannot store the values of the norm matrix in the loss; instead,
+# they are passed along as an additional argument to the neural operator. for this reason,
+# we need to extend this method
+function (loss::BatchProjectionEnergyLoss)(model::AbstractLuxLayer,ps,st,(x,y,w))
+  ŷ,stₙ = model(x,ps,st)
+  projection_ŷ = project(loss.neural_loss_projection,ŷ)
+  @check size(projection_ŷ) == size(y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
+  projection_e = projection_ŷ .- y
+  @unpack rows,cols = loss.metadata
+  return _energy_mul(projection_e,rows,cols,w),stₙ,(;)
+end
+
+function Lux.unsafe_apply_loss(loss::Union{ParamProjectionEnergyLoss,BatchProjectionEnergyLoss},ŷ,y)
+  @notimplemented "a parametric energy loss needs the norm values of the batch: call it as loss(model,ps,st,(x,y,w))"
+end
 
 # must defer to unsafe_apply_loss to avoid check on size of y and ŷ
 (loss::ProjectionLoss)(ŷ,y) = Lux.unsafe_apply_loss(loss,ŷ,y)
@@ -201,9 +224,15 @@ meanₚ(a::ParamBlock) = mean(a.data)
 
 function _energy_mul(err,metadata::EnergyLossCache)
   @unpack rows,cols,vals = metadata
+  w = reshape(vals,1,1,length(vals))
+  _energy_mul(err,rows,cols,w)
+end
+
+# w: norm matrix values, of size (1,1,nnz) (same norm for every sample) or
+# (1,K,nnz) (one norm per sample of the batch)
+function _energy_mul(err,rows,cols,w)
   D,N,K = size(err)
   sp = (1,K,N*D)
-  w = reshape(vals,1,1,length(vals))
   perr = reshape(permutedims(err,(3,2,1)),sp)
   perr′ = gather(perr,cols)
   Xperr = scatter(+,perr′ .* w,rows;dstsize=sp)

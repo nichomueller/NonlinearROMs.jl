@@ -152,7 +152,7 @@ meas = InducedMeasure(proj_int)
 
 proj_loss = Projection(V,points)
 proj_loss_from_int = proj_loss ∘ proj_int
-loss = ProjectionLoss(proj_loss,proj_loss_from_int,V;style=H1(),weight_feature=1)
+loss = ProjectionLoss(proj_loss,proj_loss_from_int,V;style=H1())
 
 # 5) 
 
@@ -160,11 +160,11 @@ out_projection = Projection(U(μ),points)
 
 # neural operator workflow
 
-model = KernelNeuralModel(meas;hidden_layers=(64,64,64,64),activation=tanh)
+model = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
 solver = NeuralSolver(model;epochs=1000,loss,print_every=50)
 op = neural_operator(solver,features(μ_train),uh_train,points)
 pred = solve(solver,op,features(μ),points)
 
 pred_uh = NonlinearROMs.interpolate(out_projection,pred)
-dir = datadir("gsbm")
+dir = datadir("gsbm_(16,16)")
 visualise(dir,uh,pred_uh;variable_name="uh_gno")

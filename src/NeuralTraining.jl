@@ -102,15 +102,23 @@ function to_device_loss(loss)
   loss
 end
 
-function to_device_loss(loss::ProjectionLoss)
+function to_device_loss(loss::ProjectionEnergyLoss)
   meta = loss.metadata
   dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
   ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
 end
 
+# the parametric norm values stay on the host: each batch selects (and moves to the
+# device) the values of its own samples, see `train_model!`
+function to_device_loss(loss::ParamProjectionEnergyLoss)
+  meta = loss.metadata
+  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals)
+  ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
+end
+
 function train!(solver::NeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = to_device_loss(get_loss(solver),stats)
+  loss = to_device_loss(get_loss(solver))
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
@@ -118,7 +126,7 @@ end
 
 function train!(solver::RolloutNeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = to_device_loss(get_loss(solver),stats)
+  loss = to_device_loss(get_loss(solver))
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(
@@ -135,10 +143,6 @@ function get_train_state(solver::NeuralSolver,data;rng=Random.default_rng(),seed
   Lux.Training.TrainState(model,ps,st,opt)
 end
 
-resolve_data_loader(a) = MLUtils.DataLoader
-resolve_data_loader(a::TwoStageBuckets) = AutoregressiveDataLoader
-resolve_data_loader((input,output)::NamedTuple) = resolve_data_loader(input)
-
 function get_data_loader(
   solver::NeuralSolver,
   data;
@@ -149,18 +153,39 @@ function get_data_loader(
   )
 
   batchsize = resolve_batch_size(solver,data)
-  dloader = resolve_data_loader(data)
-  if dloader === MLUtils.DataLoader
-    ns = num_samples(first(data))
-    do_shuffle = isnothing(shuffle) ? (batchsize < ns) : shuffle
-    if !partial && batchsize > 0 && ns % batchsize != 0 && !do_shuffle
-      dropped = ns % batchsize
-      @warn "Dropping the last $dropped of $ns samples every epoch because `partial=false` and `shuffle=false` (batchsize=$batchsize)."
-    end
-    return dloader(data;batchsize,shuffle=do_shuffle,partial,rng,kwargs...)
+  ns = num_samples(first(data))
+  do_shuffle = isnothing(shuffle) ? (batchsize < ns) : shuffle
+  if !partial && batchsize > 0 && ns % batchsize != 0 && !do_shuffle
+    dropped = ns % batchsize
+    @warn "Dropping the last $dropped of $ns samples every epoch because `partial=false` and `shuffle=false` (batchsize=$batchsize)."
   end
+  ldata = _loader_data(get_loss(solver),data)
+  MLUtils.DataLoader(ldata;batchsize,shuffle=do_shuffle,partial,rng,kwargs...)
+end
+
+_loader_data(loss,data) = data
+
+# the sample indices are batched (and shuffled) together with the inputs and the
+# outputs, so that each batch knows which norm matrices it needs
+function _loader_data(loss::ParamProjectionEnergyLoss,data)
+  ns = num_samples(first(data))
+  np = param_length(loss.metadata.vals)
+  @check np == ns "the parametric norm has $np samples, but the data has $ns"
+  (data...,index=collect(1:ns))
+end
+
+function get_data_loader(
+  solver::RolloutNeuralSolver,
+  data;
+  rng=Random.default_rng(),
+  shuffle=nothing,
+  partial=false,
+  kwargs...
+  )
+
+  batchsize = resolve_batch_size(solver,data)
   dloader_kwargs = isnothing(shuffle) ? kwargs : (;shuffle,kwargs...)
-  dloader(data;batchsize,partial,rng,dloader_kwargs...)
+  AutoregressiveDataLoader(data;batchsize,partial,rng,dloader_kwargs...)
 end
 
 function train(solver::NeuralSolver,data,stats;rng=Random.default_rng(),seed=1234,kwargs...)
@@ -231,12 +256,28 @@ function train_model!(
   train_state,dataloader,stats,lr_scheduler,loss::ParamProjectionEnergyLoss,
   to_device_batch;logger
   )
-  
+
+  # (x,y,idx) → (x,y,w) on the device, w being the norm values of the batch's samples
+  @unpack rows,cols,vals = loss.metadata
+  vals = get_all_data(vals)
+  # the compiled step only sees the sparsity pattern: the values come with the batch
+  step_loss = ProjectionLoss(
+    loss.loss_projection,
+    loss.neural_loss_projection,
+    BatchEnergyLossCache(rows,cols)
+  )
+
+  function to_device_param_batch((x_batch,y_batch,index))
+    x_dev,y_dev = to_device_batch((x_batch,y_batch))
+    @views w = reshape(permutedims(vals[:,idx]),1,length(index),:) # (1,K,nnz)
+    (x_dev,y_dev,TData.(w) |> XDEV)
+  end
+
   init!(logger)
 
   # Pre-transfer a static full-batch tensor once to avoid per-epoch host-to-device copies
   is_shuffled = hasproperty(dataloader,:shuffle) && dataloader.shuffle
-  single_batch_dev = (length(dataloader) == 1 && !is_shuffled) ? to_device_batch(first(dataloader)) : nothing
+  single_batch_dev = (length(dataloader) == 1 && !is_shuffled) ? to_device_param_batch(first(dataloader)) : nothing
 
   Reactant.with_config(;dot_general_precision=Reactant.PrecisionConfig.HIGH) do
     for epoch in 1:logger.max_epochs
@@ -245,7 +286,7 @@ function train_model!(
       if !isnothing(single_batch_dev)
         _,loss_val,_,train_state = Lux.Training.single_train_step!(
           Lux.AutoEnzyme(),
-          loss,
+          step_loss,
           single_batch_dev,
           train_state;
           return_gradients=Val(false)
@@ -253,11 +294,11 @@ function train_model!(
         current_loss = TData(loss_val)
       else
         for raw_batch in dataloader
-          batch_dev = to_device_batch(raw_batch)
+          batch_dev = to_device_param_batch(raw_batch)
 
           _,loss_val,_,train_state = Lux.Training.single_train_step!(
             Lux.AutoEnzyme(),
-            loss,
+            step_loss,
             batch_dev,
             train_state;
             return_gradients=Val(false)
