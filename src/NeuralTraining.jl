@@ -98,42 +98,19 @@ function build_model(model::MultiLayerPerceptron,(inputs,outputs))
   build_lux_chain((in_dims,model.hidden_layers...,out_dims),model.activation)
 end
 
-_to_device_loss(loss,stats) = loss
+function to_device_loss(loss)
+  loss
+end
 
-function _to_device_loss(loss::ProjectionLoss,stats)
-  dev_meta = _to_device_meta(loss.metadata,stats)
+function to_device_loss(loss::ProjectionLoss)
+  meta = loss.metadata
+  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
   ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
 end
 
-_to_device_meta(meta,stats) = meta
-
-function _to_device_meta(meta::EnergyLossCache,stats)
-  LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
-end
-
-# binds the normalisation of the weight channel, known only once the data is fetched
-function _to_device_meta(meta::SBMEnergyLossCache,stats)
-  scale,shift = _feature_affine(stats,meta.feature)
-  SBMEnergyLossCache(
-    meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV,meta.points |> XDEV,
-    meta.channel,meta.feature,TData(scale),TData(shift)
-  )
-end
-
-# raw = scale*normalised + shift, for the d-th input feature
-function _feature_affine(stats::Normalisation,d::Integer)
-  _score_affine(stats.input_score.scores.features,d)
-end
-
-_score_affine(s::Union{NoMScore,NoRScore,NoZScore},d) = (1,0)
-_score_affine(s::MScore{<:Number},d) = (s.scale,0)
-_score_affine(s::MScore,d) = (s.scale[d],0)
-_score_affine(s::RScore,d) = (s.upper[d]-s.lower[d],s.lower[d])
-_score_affine(s::ZScore,d) = (s.σ[d],s.μ[d])
-
 function train!(solver::NeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = _to_device_loss(get_loss(solver),stats)
+  loss = to_device_loss(get_loss(solver),stats)
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
@@ -141,7 +118,7 @@ end
 
 function train!(solver::RolloutNeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = _to_device_loss(get_loss(solver),stats)
+  loss = to_device_loss(get_loss(solver),stats)
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(
@@ -205,6 +182,56 @@ function for anything else (e.g. a VAE's reconstruction+KL loss). `stats` is the
 normalisation bundled into the returned [`NeuralOperator`](@ref).
 """
 function train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
+  init!(logger)
+
+  # Pre-transfer a static full-batch tensor once to avoid per-epoch host-to-device copies
+  is_shuffled = hasproperty(dataloader,:shuffle) && dataloader.shuffle
+  single_batch_dev = (length(dataloader) == 1 && !is_shuffled) ? to_device_batch(first(dataloader)) : nothing
+
+  Reactant.with_config(;dot_general_precision=Reactant.PrecisionConfig.HIGH) do
+    for epoch in 1:logger.max_epochs
+      local current_loss = zero(TData)
+
+      if !isnothing(single_batch_dev)
+        _,loss_val,_,train_state = Lux.Training.single_train_step!(
+          Lux.AutoEnzyme(),
+          loss,
+          single_batch_dev,
+          train_state;
+          return_gradients=Val(false)
+        )
+        current_loss = TData(loss_val)
+      else
+        for raw_batch in dataloader
+          batch_dev = to_device_batch(raw_batch)
+
+          _,loss_val,_,train_state = Lux.Training.single_train_step!(
+            Lux.AutoEnzyme(),
+            loss,
+            batch_dev,
+            train_state;
+            return_gradients=Val(false)
+          )
+          current_loss += TData(loss_val)
+        end
+        current_loss /= length(dataloader)
+      end
+
+      step_scheduler!(lr_scheduler,train_state.optimizer_state,epoch,current_loss;verbose=logger.verbose)
+
+      update!(logger,epoch,current_loss)
+    end
+  end
+
+  finalise!(logger)
+  return NeuralOperator(train_state,stats)
+end
+
+function train_model!(
+  train_state,dataloader,stats,lr_scheduler,loss::ParamProjectionEnergyLoss,
+  to_device_batch;logger
+  )
+  
   init!(logger)
 
   # Pre-transfer a static full-batch tensor once to avoid per-epoch host-to-device copies
