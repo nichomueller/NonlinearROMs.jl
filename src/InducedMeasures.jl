@@ -163,24 +163,22 @@ get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)
 get_graph(meas::ProjectionMeasure) = get_graph(meas.measure)
 get_weights(meas::ProjectionMeasure) = get_weights(meas.measure)
 
-function gather_data(vals::AbstractData,meas::ProjectionMeasure;kwargs...)
-  v′ = project(meas.projection,vals)
-  gather_data(v′,meas.measure;permute=false)
+function gather_data(vals::AbstractData,meas::ProjectionMeasure)
+  g = meas.measure
+  v′ = permutedims(_to_dofs(meas,vals),(1,3,2))
+  src′ = gather(v′,get_src_ids(g))
+  dst′ = gather(v′,get_dst_ids(g))
+  out′ = combine_message(get_message_rule(g),src′,dst′)
+  permutedims(out′,(1,3,2))
 end
 
-function scatter_data(vals::AbstractData,meas::ProjectionMeasure;kwargs...)
-  v′ = scatter_data(meas.projection,vals)
-  C,N,K = size(v′)
-  RA,CA = size(meas.evaluation)
-  @check CA == N
-  v′mat = reshape(permutedims(v′,(2,1,3)),N,C*K)
-  Av′ = meas.evaluation*v′mat
-  permutedims(reshape(Av′,RA,C,K),(2,1,3))
+function scatter_data(vals::AbstractData,meas::ProjectionMeasure)
+  _to_points(meas,scatter_data(vals,meas.measure))
 end
 
 function _integration(a::AbstractData,meas::ProjectionMeasure)
-  w = reshape(get_edge_weights(meas),1,:,1)
-  scatter_data(a .* w,meas.measure)   # Σ_j M_ij a_ij, no mean aggregation
+  w = reshape(TData.(get_edge_weights(meas)),1,:,1)
+  scatter_data(a .* w,meas) # no mean aggregation
 end
 
 """
@@ -273,6 +271,9 @@ function attention(scores::AbstractVector{T},meas::InducedMeasure) where T
 end
 
 # utils
+
+_to_dofs(meas::ProjectionMeasure,v::AbstractData) = _channel_mul(meas.projection.projection,v)
+_to_points(meas::ProjectionMeasure,v::AbstractData) = _channel_mul(meas.evaluation,v)
 
 function _channel_mul(A::AbstractMatrix,v::AbstractData)
   D,N,K = size(v)

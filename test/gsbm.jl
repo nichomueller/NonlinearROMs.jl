@@ -187,6 +187,15 @@ int_output = NO(in,ps,st)
 ly = NO.layers.layer_2.kernel
 x = in
 xk = NonlinearROMs.gather_data(x,ly.measure)
+# meas = ly.measure
+# gr = meas.measure
+# v′ = permutedims(NonlinearROMs._to_dofs(meas,x),(1,3,2))
+# src′ = NNlib.gather(v′,NonlinearROMs.get_src_ids(gr))
+# dst′ = NNlib.gather(v′,NonlinearROMs.get_dst_ids(gr))
+# out′ = NonlinearROMs.combine_message(NonlinearROMs.get_message_rule(gr),src′,dst′)
+# permutedims(out′,(1,3,2))
+ps = Lux.initialparameters(rng,ly.kernel)
+st = Lux.initialstates(rng,ly.kernel)
 k,st = evaluate(ly.kernel,xk,ps,st)
 y = kv(k,v,ly.measure)
 z = integration(y,ly.measure)

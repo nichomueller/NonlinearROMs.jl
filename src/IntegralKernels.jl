@@ -28,10 +28,7 @@ function kv(k,v,meas;permute=true)
   _kv(k,v_src)
 end
 
-function kv(k,v,meas::ProjectionMeasure)
-  v′ = project(meas.projection,v)
-  kv(k,v′,meas.measure;permute=false)
-end
+kv(k,v,meas::ProjectionMeasure) = kv(k,_to_dofs(meas,v),meas.measure)
 
 """
     struct FourierKernel <: AbstractIntegralKernel
