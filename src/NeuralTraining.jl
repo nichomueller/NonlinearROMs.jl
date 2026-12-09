@@ -98,17 +98,42 @@ function build_model(model::MultiLayerPerceptron,(inputs,outputs))
   build_lux_chain((in_dims,model.hidden_layers...,out_dims),model.activation)
 end
 
-_to_device_loss(loss) = loss
+_to_device_loss(loss,stats) = loss
 
-function _to_device_loss(loss::ProjectionLoss)
-  meta = loss.metadata
-  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
+function _to_device_loss(loss::ProjectionLoss,stats)
+  dev_meta = _to_device_meta(loss.metadata,stats)
   ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
 end
 
+_to_device_meta(meta,stats) = meta
+
+function _to_device_meta(meta::EnergyLossCache,stats)
+  LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
+end
+
+# binds the normalisation of the weight channel, known only once the data is fetched
+function _to_device_meta(meta::SBMEnergyLossCache,stats)
+  scale,shift = _feature_affine(stats,meta.feature)
+  SBMEnergyLossCache(
+    meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV,meta.points |> XDEV,
+    meta.channel,meta.feature,TData(scale),TData(shift)
+  )
+end
+
+# raw = scale*normalised + shift, for the d-th input feature
+function _feature_affine(stats::Normalisation,d::Integer)
+  _score_affine(stats.input_score.scores.features,d)
+end
+
+_score_affine(s::Union{NoMScore,NoRScore,NoZScore},d) = (1,0)
+_score_affine(s::MScore{<:Number},d) = (s.scale,0)
+_score_affine(s::MScore,d) = (s.scale[d],0)
+_score_affine(s::RScore,d) = (s.upper[d]-s.lower[d],s.lower[d])
+_score_affine(s::ZScore,d) = (s.σ[d],s.μ[d])
+
 function train!(solver::NeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = _to_device_loss(get_loss(solver))
+  loss = _to_device_loss(get_loss(solver),stats)
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
@@ -116,7 +141,7 @@ end
 
 function train!(solver::RolloutNeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = _to_device_loss(get_loss(solver))
+  loss = _to_device_loss(get_loss(solver),stats)
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
   train_model!(

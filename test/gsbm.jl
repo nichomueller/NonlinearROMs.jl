@@ -146,13 +146,13 @@ proj_int = Projection(space_int,points)
 meas = InducedMeasure(proj_int)
 
 # 4) the loss is measured in the α(μ)-weighted H1 norm on the background space, i.e.
-# on the physical domain of each sample
+# on the physical domain of each sample. With weakly imposed BCs, V has no Dirichlet
+# DoFs, so it is the loss space for every μ. α is read from the inputs of each batch
+# (feature 1 of `features`), so the batches can be shuffled
 
-loss_space = SBMFESpace(U,α)
-loss_space_train = loss_space(μ_train)
-proj_loss = Projection(loss_space_train,points)
+proj_loss = Projection(V,points)
 proj_loss_from_int = proj_loss ∘ proj_int
-loss = ProjectionLoss(proj_loss,proj_loss_from_int,loss_space_train;style=H1())
+loss = ProjectionLoss(proj_loss,proj_loss_from_int,V;style=H1(),weight_feature=1)
 
 # 5) 
 
