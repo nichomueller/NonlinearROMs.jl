@@ -96,9 +96,10 @@ const BatchProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = Proje
 # we need to extend this method
 function (loss::BatchProjectionEnergyLoss)(model::AbstractLuxLayer,ps,st,(x,y,w))
   ŷ,stₙ = model(x,ps,st)
+  projection_y = y # project(loss.loss_projection,y) this should be run before the training
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
-  @check size(projection_ŷ) == size(y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
-  projection_e = projection_ŷ .- y
+  @check size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
+  projection_e = projection_ŷ .- projection_y
   @unpack rows,cols = loss.metadata
   return _energy_mul(projection_e,rows,cols,w),stₙ,(;)
 end

@@ -204,4 +204,12 @@ export train
 export resolve_batch_size
 include("NeuralTraining.jl")
 
+export DiagnosticLayer
+export diagnose
+export branch_ratio
+export effective_rank
+export saturation
+export probe_r2
+include("Diagnostics.jl")
+
 end # module

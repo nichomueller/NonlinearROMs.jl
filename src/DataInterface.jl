@@ -129,6 +129,22 @@ end
 num_samples(a::ParamFEFunction) = param_length(a)
 num_samples(a::TransientParamFESolution) = num_params(a.odesol.r)
 
+struct TimeData{T,A<:AbstractData{T},B<:Dims} <: AbstractData{T}
+  data::A
+  usize::B
+  function TimeData(data::A,usize::B) where {T,A<:AbstractData{T},B<:Dims}
+    @check length(usize) == 4 
+    @check length(data) == prod(usize)
+    new{T,A,B}(data,usize)
+  end
+end
+
+Base.IndexStyle(::Type{<:TimeData}) = IndexLinear()
+Base.size(a::TimeData) = size(a.data)
+Base.getindex(a::TimeData,i::Int) = getindex(a.data,i)
+
+unroll(a::TimeData) = reshape(a.data,a.usize)
+
 """
     struct RolloutData{A,B<:AbstractVector,C<:Union{Tuple,AbstractVector}}
       data::A

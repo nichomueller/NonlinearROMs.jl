@@ -233,15 +233,19 @@ function num_dofs(space::FESpace)
 end
 
 function get_diri_values(space::FESpace)
+  _unwrap(a) = a 
+  _unwrap(a::ConsecutiveParamArray) = get_all_data(a)
   ndofs = num_dofs(space)
   nfdofs = num_free_dofs(space)
   dv = get_dirichlet_values(space)
   diri_vals = similar(dv,ndofs)
   fill!(diri_vals,zero(eltype(dv)))
-  nfdofs == ndofs && return diri_vals
-  cellids = get_cell_dof_ids(space)
-  cache = array_cache(cellids)
-  _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
+  if nfdofs < ndofs
+    cellids = get_cell_dof_ids(space)
+    cache = array_cache(cellids)
+    _get_diri_values!(diri_vals,cache,dv,cellids,nfdofs)
+  end
+  _unwrap(diri_vals)
 end
 
 abstract type NeuralProjection end
@@ -454,7 +458,7 @@ function _get_diri_values!(
       end
     end
   end
-  get_all_data(diri_vals)
+  diri_vals
 end
 
 function _cell_to_point_ids(trian::Triangulation,x::CellPoints{D}) where D
@@ -532,13 +536,7 @@ end
 
 function assemble_extended_operator(style::AssembleOperator,V::SingleFieldFESpace)
   A = RBSteady._assemble_operator(style,V,V)
-  i,j,v = findnz(A)
-  for k in num_free_dofs(V)+1:num_dofs(V)
-    push!(i,k)
-    push!(j,k)
-    push!(v,one(eltype(v)))
-  end
-  sparse(i,j,v,num_dofs(V),num_dofs(V))
+  _extend!(A,V)
 end
 
 function RBSteady.get_l2_form(U::SingleFieldFESpace,V::SBMFESpace)
@@ -549,4 +547,34 @@ end
 function RBSteady.get_h1_form(U::SingleFieldFESpace,V::SBMFESpace)
   dΩ = RBSteady._meas(U,V)
   return (u,v) -> ∫(V.α*(v⋅u + ∇(v)⊙∇(u)))dΩ
+end
+
+function FESpaces.SparseMatrixAssembler(
+  mat,
+  vec,
+  U::SBMFESpace,
+  V::SingleFieldFESpace,
+  strategy::AssemblyStrategy=FESpaces.DefaultAssemblyStrategy()
+  )
+
+  SparseMatrixAssembler(mat,vec,U.space,V,strategy)
+end
+
+function _extend!(A,V)
+  i,j,v = findnz(A)
+  ne = num_dofs(V) - num_free_dofs(V)
+  ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
+  je = vcat(j,num_free_dofs(V)+1:num_dofs(V))
+  ve = vcat(v,fill(one(eltype(v)),ne))
+  sparse(ie,je,ve,num_dofs(V),num_dofs(V))
+end
+
+function _extend!(A::ParamSparseMatrix,V)
+  i,j,v = findnz(A)
+  ne = num_dofs(V) - num_free_dofs(V)
+  pl = param_length(A)
+  ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
+  je = vcat(j,num_free_dofs(V)+1:num_dofs(V))
+  ve = vcat(v.data,fill(one(eltype(v.data)),ne,pl))
+  sparse(ie,je,ConsecutiveParamArray(ve),num_dofs(V),num_dofs(V))
 end

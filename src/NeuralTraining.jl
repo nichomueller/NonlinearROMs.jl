@@ -257,7 +257,7 @@ function train_model!(
   to_device_batch;logger
   )
 
-  # (x,y,idx) → (x,y,w) on the device, w being the norm values of the batch's samples
+  # (x,y,index) → (x,y,w) on the device, w being the norm values of the batch's samples
   @unpack rows,cols,vals = loss.metadata
   vals = get_all_data(vals)
   # the compiled step only sees the sparsity pattern: the values come with the batch
@@ -269,7 +269,7 @@ function train_model!(
 
   function to_device_param_batch((x_batch,y_batch,index))
     x_dev,y_dev = to_device_batch((x_batch,y_batch))
-    @views w = reshape(permutedims(vals[:,idx]),1,length(index),:) # (1,K,nnz)
+    @views w = reshape(permutedims(vals[:,index]),1,length(index),:) # (1,K,nnz)
     (x_dev,y_dev,TData.(w) |> XDEV)
   end
 

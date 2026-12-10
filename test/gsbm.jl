@@ -150,9 +150,10 @@ meas = InducedMeasure(proj_int)
 # DoFs, so it is the loss space for every μ. α is read from the inputs of each batch
 # (feature 1 of `features`), so the batches can be shuffled
 
-proj_loss = Projection(V,points)
+space_loss = SBMFESpace(U(μ_train),α(μ_train))
+proj_loss = Projection(space_loss,points)
 proj_loss_from_int = proj_loss ∘ proj_int
-loss = ProjectionLoss(proj_loss,proj_loss_from_int,V;style=H1())
+loss = ProjectionLoss(proj_loss,proj_loss_from_int,space_loss;style=H1())
 
 # 5) 
 
@@ -168,3 +169,21 @@ pred = solve(solver,op,features(μ),points)
 pred_uh = NonlinearROMs.interpolate(out_projection,pred)
 dir = datadir("gsbm_(16,16)")
 visualise(dir,uh,pred_uh;variable_name="uh_gno")
+
+# 
+
+feats = features(μ_train)
+data,stats = NonlinearROMs.fetch_data_and_stats(solver,feats,uh_train,points)
+input,output = data
+targets = discretise(uh_train,points)
+out_data = NonlinearROMs.fetch_data(solver,targets)
+ŷ = copy(out_data)
+_ = ZScore(ŷ;normalise=true)
+
+projection_y = output
+projection_ŷ = project(loss.neural_loss_projection,ŷ)
+@assert size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
+projection_e = projection_ŷ .- projection_y
+rows,cols = loss.metadata.rows,loss.metadata.cols
+w = loss.metadata.vals
+NonlinearROMs._energy_mul(projection_e,rows,cols,w)

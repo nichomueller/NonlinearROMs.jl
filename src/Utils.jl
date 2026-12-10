@@ -336,7 +336,7 @@ const NoZScore = ZScore{Nothing}
 
 ZScore(::Nothing;kwargs...) = ZScore(nothing,nothing)
 
-function ZScore(data::AbstractData;normalise=true)
+function ZScore(data::AbstractData;normalise=true,scale=10)
   if normalise
     stats = ZScore(data;normalise=false)
     normalise!(data,stats)
@@ -351,17 +351,17 @@ function ZScore(data::AbstractData;normalise=true)
     # Two-pass Float64 accumulation avoids allocating a full Float64 copy of data
     s = 0.0
     for k in 1:K,i in 1:N
-      s += Float64(data[d,i,k])
+      s += data[d,i,k]
     end
     m = n > 0 ? s / n : 0.0
     ss = 0.0
     for k in 1:K,i in 1:N
-      diff = Float64(data[d,i,k]) - m
+      diff = data[d,i,k] - m
       ss += diff * diff
     end
     sd = n > 1 ? sqrt(ss / (n - 1)) : 0.0
-    tol = max(Float64(floatmin(T)),16.0 * Float64(eps(T)) * abs(m))
-    if sd <= tol
+    tol = max(floatmin(T),scale * eps(T) * abs(m))
+    if sd <= float(tol)
       μ[d] = zero(T)
       σ[d] = one(T)
     else
