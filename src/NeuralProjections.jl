@@ -647,7 +647,7 @@ assemble_mass(U::AbstractTrialFESpace,V::AbstractTrialFESpace) = assemble_mass(g
 
 function assemble_extended_operator(style::AssembleOperator,V::FESpace)
   A = RBSteady._assemble_operator(style,V,V)
-  _extend!(A,V)
+  _extend(A,V)
 end
 
 function RBSteady.get_l2_form(U::SingleFieldFESpace,V::SBMFESpace)
@@ -671,7 +671,7 @@ function FESpaces.SparseMatrixAssembler(
   SparseMatrixAssembler(mat,vec,U.space,V,strategy)
 end
 
-function _extend!(A,V::SingleFieldFESpace)
+function _extend(A,V::SingleFieldFESpace)
   i,j,v = findnz(A)
   ne = num_dofs(V) - num_free_dofs(V)
   ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
@@ -680,7 +680,7 @@ function _extend!(A,V::SingleFieldFESpace)
   sparse(ie,je,ve,num_dofs(V),num_dofs(V))
 end
 
-function _extend!(A::ParamSparseMatrix,V::SingleFieldFESpace)
+function _extend(A::ParamSparseMatrix,V::SingleFieldFESpace)
   i,j,v = findnz(A)
   pl = param_length(A)
   ne = num_dofs(V) - num_free_dofs(V)

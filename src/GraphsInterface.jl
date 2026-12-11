@@ -197,5 +197,7 @@ function build_graph(coords::AbstractVector{<:Point{D,T}};radius=1.0,scale=10) w
     end
   end
 
+  wmax = maximum(W;init=zero(TData))
+  wmax > 0 && (W ./= wmax)
   WeightedGraph{D}(I,J,W,length(coords))
 end

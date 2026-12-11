@@ -74,7 +74,7 @@ out_projection = Projection(trial(μ),points)
 
   @test size(pred1) == (1,NonlinearROMs.num_points(points),1)
 
-  pred1_uhμ = interpolate(out_projection(μ),pred1)
+  pred1_uhμ = interpolate(out_projection,pred1)
   visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gno")
 end
 
@@ -86,21 +86,27 @@ end
 
   @test size(pred2) == (1,NonlinearROMs.num_points(points),1)
 
-  pred2_uhμ = interpolate(out_projection(μ),pred2)
+  pred2_uhμ = interpolate(out_projection,pred2)
   visualise(dir,uhμ,pred2_uhμ;variable_name="uh_fno")
 end
 
-graph = build_graph(points;radius=1/N)
-meas1 = InducedMeasure(graph)
-model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
-solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
-op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
-pred1 = solve(solver1,op1,features(μ),points)
+@testset "Poisson: projection to an integration space" begin
+  integr_space = TestFESpace(Ω,reffe;conformity=:L2)
+  integr_projection = Projection(integr_space,points)
+  neural_loss_projection = loss_projection ∘ integr_projection
+  loss = ProjectionLoss(test;loss_projection,neural_loss_projection)
+  meas3 = InducedMeasure(integr_projection)
+  model3 = KernelNeuralModel(meas3;hidden_layers=(16,16),activation=tanh)
+  solver3 = NeuralSolver(model3;epochs=200,loss,print_every=50)
+  op3 = neural_operator(solver3,features(μ_train),uhμ_train,points)
+  pred3 = solve(solver3,op3,features(μ),points)
 
-pred1_uhμ = interpolate(out_projection(μ),pred1)
-visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gno")
+  @test size(pred3) == (1,NonlinearROMs.num_points(points),1)
 
-proj = Projection(test,points)
-P = proj.projection
-o = ones(size(P,2))
-P*o ≈ ones(size(P,1))
+  pred3_uhμ = interpolate(out_projection,pred3)
+  visualise(dir,uhμ,pred3_uhμ;variable_name="uh_proj")
+end
+
+μ_diagnose = realisation(pspace;nparams=20,sampling=:uniform)
+uhμ_diagnose = solve(fesolver,feop,μ_diagnose)
+d = diagnose(solver3,op3,features(μ_diagnose),uhμ_diagnose,points)

@@ -179,29 +179,6 @@ function NodalPoints(V::SingleFieldFESpace)
   NodalPoints(vcat(points...))
 end
 
-# _get_dof_nodes(V::FESpaceWithLinearConstraints) = _get_dof_nodes(V.space)
-# _get_dof_nodes(V::AbstractTrialFESpace) = _get_dof_nodes(get_fe_space(V))
-
-# function _get_dof_nodes(V::SingleFieldFESpace)
-#   celldofs = get_fe_dof_basis(V)
-#   cellbasis = get_data(celldofs)
-#   cellnodes = get_data(change_domain(get_cell_dof_points(celldofs),PhysicalDomain()))
-#   cellids = get_cell_dof_ids(V)
-#   nodes = eltype(eltype(cellnodes))[]
-#   touched = Set{Int}()
-#   for cell in eachindex(cellids)
-#     basis = cellbasis[cell]
-#     x = cellnodes[cell]
-#     for (i,dof) in enumerate(cellids[cell])
-#       # the DoF of the first component identifies the node
-#       (basis.dof_to_comp[i] != 1 || dof in touched) && continue
-#       push!(touched,dof)
-#       push!(nodes,x[basis.dof_to_node[i]])
-#     end
-#   end
-#   return nodes
-# end
-
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 
 # evaluating a CellField at arbitrary points requires a cell search

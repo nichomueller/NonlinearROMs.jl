@@ -147,7 +147,9 @@ function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule
   @check size(P,2) == num_points(projection.points) msg
   D = dimension(projection.points)
   M = assemble_mass(projection.space)
-  graph = WeightedGraph{D}(TData.(M))
+  d = vec(sum(M;dims=2)) # rows are the destinations
+  @check all(d .> 0) "Row-sum lumping needs positive row sums"
+  graph = WeightedGraph{D}(TData.(Diagonal(inv.(d))*M))
   measure = InducedMeasure(message_rule,graph;kwargs...)
   evaluation = build_evaluation(projection.space,projection.points)
   ProjectionMeasure(projection,evaluation,measure)
