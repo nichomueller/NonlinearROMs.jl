@@ -173,7 +173,34 @@ struct NodalPoints{D,A<:AbstractVector{<:Point{D}}} <: EvaluationPoints{D}
 end
 
 NodalPoints(a::Grid) = NodalPoints(collect1d(get_node_coordinates(a)))
-NodalPoints(V::FESpace) = NodalPoints(get_triangulation(V))
+
+function NodalPoints(V::SingleFieldFESpace)
+  points = get_free_and_dirichlet_dof_coordinates(V)
+  NodalPoints(vcat(points...))
+end
+
+# _get_dof_nodes(V::FESpaceWithLinearConstraints) = _get_dof_nodes(V.space)
+# _get_dof_nodes(V::AbstractTrialFESpace) = _get_dof_nodes(get_fe_space(V))
+
+# function _get_dof_nodes(V::SingleFieldFESpace)
+#   celldofs = get_fe_dof_basis(V)
+#   cellbasis = get_data(celldofs)
+#   cellnodes = get_data(change_domain(get_cell_dof_points(celldofs),PhysicalDomain()))
+#   cellids = get_cell_dof_ids(V)
+#   nodes = eltype(eltype(cellnodes))[]
+#   touched = Set{Int}()
+#   for cell in eachindex(cellids)
+#     basis = cellbasis[cell]
+#     x = cellnodes[cell]
+#     for (i,dof) in enumerate(cellids[cell])
+#       # the DoF of the first component identifies the node
+#       (basis.dof_to_comp[i] != 1 || dof in touched) && continue
+#       push!(touched,dof)
+#       push!(nodes,x[basis.dof_to_node[i]])
+#     end
+#   end
+#   return nodes
+# end
 
 EvaluationPoints(x::AbstractVector{<:Point}) = NodalPoints(x)
 
@@ -342,7 +369,7 @@ function get_interp(a::AbstractArray{A}) where {T<:Number,A<:ParamBlock{T}}
   return m
 end
 
-function get_interp(a::LazyArray{G,A}) where {G,T<:Number,A<:AbstractArray{T}}
+function get_interp(a::LazyArray{G,T}) where {G,T<:Number}
   cache = array_cache(a)
   len = length(a)
   v = Vector{T}(undef,len)
@@ -386,7 +413,7 @@ function get_interp(a::AbstractArray{A}) where {T<:Number,V<:AbstractVector{T},A
   return m
 end
 
-function get_interp(a::LazyArray{G,A}) where {G,T<:Number,V<:AbstractVector{T},A<:AbstractArray{V}}
+function get_interp(a::LazyArray{G,V}) where {G,T<:Number,V<:AbstractVector{T}}
   cache = array_cache(a)
   lengs = map(length,a)
   v = Vector{T}(undef,sum(lengs))
@@ -417,6 +444,26 @@ function get_interp(a::LazyArray{G,A}) where {G,T<:Number,V<:AbstractVector{T},A
       @check length(aij) == llen "All param blocks must have the same length"
       for k in 1:llen
         m[(i-1)*llen+k,j] = aij[k]
+      end
+    end
+  end
+  return m
+end
+
+function get_interp(a::LazyArray{G,V}) where {G,T<:Number,A<:ParamBlock{T},V<:AbstractVector{A}}
+  cache = array_cache(a)
+  item = getindex!(cache,a,1)
+  item1 = testitem(item)
+  len = sum(length,a)
+  plen = param_length(item1)
+  m = Matrix{T}(undef,len,plen)
+  count = 0
+  for i in eachindex(a)
+    ai = getindex!(cache,a,i)
+    for aik in ai
+      count += 1
+      for j in 1:plen
+        m[count,j] = param_getindex(aik,j)
       end
     end
   end

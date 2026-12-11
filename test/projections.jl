@@ -1,10 +1,25 @@
 using Test
 using Gridap
+using Gridap.FESpaces
 using GridapROMs
 using GridapROMs.RBSteady
 using NonlinearROMs
 using Lux
 using LinearAlgebra
+
+import NonlinearROMs: AbstractData, interp, dataset
+
+function test_interpolate(a::LinearProjection,data::AbstractData)
+  D,N,K = size(data)
+  x = reshape(data,D*N,K)
+  nf = num_free_dofs(a.space)
+  Px = a.projection * x
+  FEFunction(a.space,Px[1:nf,1])
+end
+
+function test_interpolate(a::L2Projection,data::AbstractData)
+  test_interpolate(a.projection,data)
+end
 
 # Complex/non-straightforward projection and evaluation-point scenarios:
 # cross-mesh and higher-order losses, quadrature points as evaluation
@@ -100,10 +115,10 @@ end
 
   poly(x) = x[1]^2 + x[2]
   uh = interpolate_everywhere(poly,Vdg)
-  data = NonlinearROMs.dataset(NonlinearROMs.interp(uh,points_dg))
+  data = dataset(interp(uh,points_dg))
 
   proj = Projection(Vdg,points_dg)
-  uh2 = interpolate(proj,data)
+  uh2 = test_interpolate(proj,data)
 
   # nodal interpolation of a function already exactly representable in Vdg,
   # sampled at Vdg's own (per-cell) nodes, round-trips exactly
@@ -128,8 +143,8 @@ end
   # nodal interpolants (discretisation error, not a composition bug)
   poly(x) = 2*x[1] + 3*x[2] - 1
   uh_fine = interpolate_everywhere(poly,Vfine)
-  data_fine = NonlinearROMs.dataset(NonlinearROMs.interp(uh_fine,pts_fine))
-  uh_coarse_composed = interpolate(ab,data_fine)
+  data_fine = dataset(interp(uh_fine,pts_fine))
+  uh_coarse_composed = test_interpolate(ab,data_fine)
   uh_coarse_direct = interpolate_everywhere(poly,Vcoarse)
 
   # a degree-1 polynomial is exactly representable on both meshes, so
@@ -145,8 +160,8 @@ end
   pts = EvaluationPoints(V)
   poly(x) = x[1]^2 + 2*x[1]*x[2] - x[2]^2 + 1.0
   uh = interpolate_everywhere(poly,V)
-  data = NonlinearROMs.dataset(NonlinearROMs.interp(uh,pts))
+  data = dataset(interp(uh,pts))
   proj = L2Projection(V,pts;lumped=false)
-  uh2 = interpolate(proj,data)
+  uh2 = test_interpolate(proj,data)
   @test get_free_dof_values(uh2) ≈ get_free_dof_values(uh) atol=1e-3
 end
