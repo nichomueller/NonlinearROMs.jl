@@ -228,36 +228,6 @@ function build_evaluation(space::AbstractTrialFESpace,points::EvaluationPoints)
   build_evaluation(get_fe_space(space),points)
 end
 
-# needed for the L2 projection
-
-function weight_map(quad::CellQuadrature)
-  dds = quad.data_domain_style
-  ids = quad.integration_domain_style
-  if dds == ids
-    quad.cell_weight
-  elseif dds == ReferenceDomain() && ids == PhysicalDomain()
-    cell_Jt = lazy_map(∇,get_cell_map(quad.trian))
-    cell_Jtx = lazy_map(evaluate,cell_Jt,quad.cell_point)
-    cell_meas = lazy_map(Broadcasting(meas),cell_Jtx)
-    lazy_map(Broadcasting(*),quad.cell_weight,cell_meas)
-  elseif dds == ReferenceDomain() && ids == ReferenceDomain()
-    cell_map = Fill(GenericField(identity),num_cells(quad.trian))
-    cell_Jt = lazy_map(∇,cell_map)
-    cell_Jtx = lazy_map(evaluate,cell_Jt,quad.cell_point)
-    cell_meas = lazy_map(Broadcasting(meas),cell_Jtx)
-    lazy_map(Broadcasting(*),quad.cell_weight,cell_meas)
-  else
-    @notimplemented
-  end
-end
-
-function build_quad_weights(space::FESpace,dΩ::Measure)
-  dΩ = get_measure(space)
-  nc = _num_comps(get_fe_dof_basis(space))
-  w = reduce(vcat,weight_map(dΩ.quad))
-  Diagonal(repeat(w;inner=nc))
-end
-
 function num_dofs(space::FESpace)
   num_free_dofs(space) + num_dirichlet_dofs(space)
 end
@@ -279,6 +249,11 @@ function get_diri_values(space::FESpace)
 end
 
 abstract type NeuralProjection end
+
+get_space(a::NeuralProjection) = @abstractmethod
+get_points(a::NeuralProjection) = @abstractmethod
+get_projection(a::NeuralProjection) = @abstractmethod
+get_dirichlet(a::NeuralProjection) = @abstractmethod
 
 project(a::NeuralProjection,data) = @notimplemented
 interpolate(a::NeuralProjection,data) = @notimplemented
@@ -311,7 +286,7 @@ _interpolate(::NoProjection,x) = x
 Base.:∘(a::NoProjection,b::NeuralProjection) = b
 Base.:∘(a::NeuralProjection,b::NoProjection) = a
 
-struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C,D} <: NeuralProjection
+struct LinearProjection{A<:FESpace,B<:EvaluationPoints,C<:AbstractMatrix,D<:AbstractArray} <: NeuralProjection
   space::A
   points::B
   projection::C
@@ -324,16 +299,19 @@ function Projection(space::FESpace,points::EvaluationPoints)
   LinearProjection(space,points,P,diri)
 end
 
-function L2Projection(space::FESpace,points::EvaluationPoints;lumped=false)
-  M = lumped ? assemble_lumped_mass(space) : assemble_mass(space) # ndofs x ndofs
-  E = build_evaluation(space,points) # npoints x ndofs
-  W = build_quad_weights(space,points) # npoints x npoints
-  P = M \ (E' * W)
-  diri = get_diri_values(space)
+function Projection(space::MultiFieldFESpace,points::EvaluationPoints)
+  P,diri = map(space) do f
+    P = build_projection(f,points)
+    diri = get_diri_values(f)
+    P,diri
+  end |> tuple_of_arrays
   LinearProjection(space,points,P,diri)
 end
 
-const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection{A,B,<:AbstractParamMatrix,D}
+get_space(a::LinearProjection) = a.space
+get_points(a::LinearProjection) = a.points
+get_projection(a::LinearProjection) = a.projection
+get_dirichlet(a::LinearProjection) = a.dirichlet
 
 _project(a::LinearProjection,x) = a.projection * x .+ a.dirichlet
 
@@ -356,30 +334,26 @@ function Base.:∘(a::LinearProjection,b::LinearProjection)
   LinearProjection(a.space,b.points,P,d)
 end
 
-function Projection(space::MultiFieldFESpace,points::EvaluationPoints)
-  P,diri = map(space) do f
-    P = build_projection(f,points)
-    diri = get_diri_values(f)
-    P,diri
-  end |> tuple_of_arrays
-  LinearProjection(space,points,P,diri)
-end
+const MulfiFieldLinearProjection{
+  B<:EvaluationPoints,
+  C<:AbstractVector{<:AbstractMatrix},
+  D<:AbstractVector{<:AbstractArray}
+} = LinearProjection{<:MultiFieldFESpace,B,C,D}
 
-function L2Projection(space::MultiFieldFESpace,points::EvaluationPoints)
-  P,diri = map(space) do f
-    M = assemble_lumped_mass(f)
-    P = build_projection(f,points)
-    diri = get_diri_values(f)
-    M \ Matrix(P),diri
-  end |> tuple_of_arrays
-  LinearProjection(space,points,P,diri)
-end
+Base.length(a::MulfiFieldLinearProjection) = length(a.space)
 
-const MulfiFieldLinearProjection{B<:EvaluationPoints,C<:AbstractMatrix,D} = LinearProjection{<:MultiFieldFESpace,B,C,D}
-
-Base.length(a::MulfiFieldLinearProjection,field::Int) = length(a.space)
 function Base.getindex(a::MulfiFieldLinearProjection,field::Int)
   LinearProjection(a.space[field],a.points,a.projection[field],a.dirichlet[field])
+end
+
+function project(a::MulfiFieldLinearProjection,data::AbstractData)
+  nc = map(_num_comps,a.space)
+  offsets = cumsum((0,nc[1:end-1]...))
+  projecs = map(enumerate(a.space)) do (field,f)
+    rows = offsets[field]+1:offsets[field]+nc[field]
+    @views project(a[field],data[rows,:,:])
+  end
+  reduce(vcat,projecs)
 end
 
 function interpolate(a::MulfiFieldLinearProjection,data::AbstractData)
@@ -393,24 +367,48 @@ function interpolate(a::MulfiFieldLinearProjection,data::AbstractData)
   MultiFieldFEFunction(fv,a.space,interps)
 end
 
-function _interpolate(a::MulfiFieldLinearProjection,x)
-  N = num_points(a.points)
-  K = size(x,2)
-  nc = map(f -> num_indep_components(_dof_type(get_fe_dof_basis(f))),a.space)
-  D = sum(nc)
-  xmat = reshape(x,D,N,K)
-  offsets = cumsum((0,nc[1:end-1]...))
-  free_blocks = map(enumerate(a.space)) do (field,f)
-    rows = offsets[field]+1:offsets[field]+nc[field]
-    @views xf = reshape(xmat[rows,:,:],nc[field]*N,K)
-    Pxf = _p_apply(a.projection[field],xf)
-    @views Pxf[1:num_free_dofs(f),:]
+struct L2Projection{A<:LinearProjection,B<:AbstractMatrix} <: NeuralProjection
+  projection::A
+  mass::B
+end
+
+function L2Projection(space::FESpace,points::EvaluationPoints;lumped=false)
+  proj = Projection(space,points)
+  M = lumped ? assemble_lumped_mass(space) : assemble_mass(space)
+  L2Projection(proj,M)
+end
+
+function L2Projection(space::MultiFieldFESpace,points::EvaluationPoints)
+  proj = Projection(space,points)
+  M = map(space) do f
+    lumped ? assemble_lumped_mass(f) : assemble_mass(f)
   end
-  FEFunction(a.space,ConsecutiveParamArray(vcat(free_blocks...)))
+  L2Projection(proj,M)
+end
+
+get_space(a::L2Projection) = get_space(a.projection)
+get_points(a::L2Projection) = get_points(a.projection)
+get_projection(a::L2Projection) = get_projection(a.projection)
+get_dirichlet(a::L2Projection) = get_dirichlet(a.projection)
+
+project(a::L2Projection,data) = project(a.projection,data)
+interpolate(a::L2Projection,data) = interpolate(a.projection,data)
+
+function Base.:∘(a::L2Projection,b::L2Projection)
+  Pb2b = get_projection(b) # ndofs_b x npoints_b
+  Pb2a = assemble_mass(get_space(b),get_space(a.space)) # ndofs_a x ndofs_b
+  Pa2a = a.mass # ndofs_a x ndofs_a
+  change_basis = Pa2a * Pb2a # ndofs_a x ndofs_b
+
+  P = change_basis * Pb2b
+  d = change_basis * b.dirichlet .+ a.dirichlet
+  
+  LinearProjection(a.space,b.points,P,d)
 end
 
 traceable(a::NeuralProjection) = a 
 traceable(a::LinearProjection) = TraceableProjection(a.projection,a.dirichlet)
+traceable(a::L2Projection) = traceable(a.projection)
 
 # used for the losses
 struct TraceableProjection{A,B} <: NeuralProjection
@@ -554,27 +552,24 @@ function _to_mf_dof(dof::Integer,nfree::Integer)
   end
 end
 
-function get_measure(V)
-  Ω = get_triangulation(V)
-  order = get_polynomial_order(V)
+function get_measure(U)
+  Ω = get_triangulation(U)
+  order = get_polynomial_order(U)
   Measure(Ω,2*order)
 end
 
-function assemble_lumped_mass(V::SingleFieldFESpace)
-  dΩ = RBSteady._meas(V,V)
-  d = assemble_vector(v -> ∫(v)dΩ,V)
-  dfull = ones(eltype(d),num_dofs(V))
-  dfull[1:length(d)] = d
-  spdiagm(dfull)
+function assemble_lumped_mass(U::SingleFieldFESpace,V::SingleFieldFESpace=U)
+  M = assemble_mass(U,V)
+  spdiagm(diag(M))
 end
 
-function assemble_mass(V::SingleFieldFESpace)
-  assemble_extended_operator(L2(),V)
+function assemble_mass(U::SingleFieldFESpace,V::SingleFieldFESpace=U)
+  assemble_extended_operator(L2(),U,V)
 end
 
-function assemble_extended_operator(style::AssembleOperator,V::SingleFieldFESpace)
-  A = RBSteady._assemble_operator(style,V,V)
-  _extend!(A,V)
+function assemble_extended_operator(style::AssembleOperator,U::SingleFieldFESpace,V::SingleFieldFESpace=U)
+  A = RBSteady._assemble_operator(style,U,V)
+  _extend!(A,U,V)
 end
 
 function RBSteady.get_l2_form(U::SingleFieldFESpace,V::SBMFESpace)
@@ -598,21 +593,25 @@ function FESpaces.SparseMatrixAssembler(
   SparseMatrixAssembler(mat,vec,U.space,V,strategy)
 end
 
-function _extend!(A,V)
+function _extend!(A,U,V)
   i,j,v = findnz(A)
-  ne = num_dofs(V) - num_free_dofs(V)
-  ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
-  je = vcat(j,num_free_dofs(V)+1:num_dofs(V))
-  ve = vcat(v,fill(one(eltype(v)),ne))
-  sparse(ie,je,ve,num_dofs(V),num_dofs(V))
+  me = num_dofs(V) - num_free_dofs(V)
+  ne = num_dofs(U) - num_free_dofs(U)
+  qe = min(me,ne)
+  ie = vcat(i,num_free_dofs(V)+1:num_free_dofs(V)+qe)
+  je = vcat(j,num_free_dofs(U)+1:num_free_dofs(U)+qe)
+  ve = vcat(v,fill(one(eltype(v)),qe))
+  sparse(ie,je,ve,num_dofs(V),num_dofs(U))
 end
 
-function _extend!(A::ParamSparseMatrix,V)
+function _extend!(A::ParamSparseMatrix,U,V)
   i,j,v = findnz(A)
-  ne = num_dofs(V) - num_free_dofs(V)
   pl = param_length(A)
-  ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
-  je = vcat(j,num_free_dofs(V)+1:num_dofs(V))
-  ve = vcat(v.data,fill(one(eltype(v.data)),ne,pl))
-  sparse(ie,je,ConsecutiveParamArray(ve),num_dofs(V),num_dofs(V))
+  me = num_dofs(V) - num_free_dofs(V)
+  ne = num_dofs(U) - num_free_dofs(U)
+  qe = min(me,ne)
+  ie = vcat(i,num_free_dofs(V)+1:num_free_dofs(V)+qe)
+  je = vcat(j,num_free_dofs(U)+1:num_free_dofs(U)+qe)
+  ve = vcat(v.data,fill(one(eltype(v.data)),qe,pl))
+  sparse(ie,je,ConsecutiveParamArray(ve),num_dofs(V),num_dofs(U))
 end
