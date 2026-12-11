@@ -67,9 +67,8 @@ function ProjectionLoss(
   )
 
   for proj in (loss_projection,neural_loss_projection)
-    if isa(proj,LinearProjection)
-      @check _is_compatible(space,proj.space)
-    end
+    isa(proj,NoProjection) && continue
+    @check _is_compatible(space,get_space(proj))
   end
   metadata = LossCache(space;kwargs...)
   ProjectionLoss(loss_projection,neural_loss_projection,metadata)
@@ -96,7 +95,7 @@ const BatchProjectionEnergyLoss{A<:NeuralProjection,B<:NeuralProjection} = Proje
 # we need to extend this method
 function (loss::BatchProjectionEnergyLoss)(model::AbstractLuxLayer,ps,st,(x,y,w))
   ŷ,stₙ = model(x,ps,st)
-  projection_y = y # project(loss.loss_projection,y) this should be run before the training
+  projection_y = y # already projected, see `project_targets`
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
   @check size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
   projection_e = projection_ŷ .- projection_y
@@ -112,13 +111,13 @@ end
 (loss::ProjectionLoss)(ŷ,y) = Lux.unsafe_apply_loss(loss,ŷ,y)
 
 function Lux.unsafe_apply_loss(loss::ProjectionLoss,ŷ,y)
-  projection_y = y # project(loss.loss_projection,y) this should be run before the training
+  projection_y = y # already projected, see `project_targets`
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
   Lux.unsafe_apply_loss(MSELoss(),projection_ŷ,projection_y)
 end
 
 function Lux.unsafe_apply_loss(loss::ProjectionEnergyLoss,ŷ,y)
-  projection_y = y # project(loss.loss_projection,y) this should be run before the training
+  projection_y = y # already projected, see `project_targets`
   projection_ŷ = project(loss.neural_loss_projection,ŷ)
   @check size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(projection_y))"
   projection_e = projection_ŷ .- projection_y
@@ -228,7 +227,8 @@ end
 function _energy_mul(err,rows,cols,w)
   D,N,K = size(err)
   sp = (1,K,N*D)
-  perr = reshape(permutedims(err,(3,2,1)),sp)
+  # the DoFs are numbered as in `project`: the first dimension of `err` runs fastest
+  perr = reshape(permutedims(err,(3,1,2)),sp)
   perr′ = gather(perr,cols)
   Xperr = scatter(+,perr′ .* w,rows;dstsize=sp)
   return sum(perr .* Xperr) / K
@@ -236,7 +236,8 @@ end
 
 get_tstep(tgrid,count::Integer,step::Integer) = tgrid[count:count+step-1]
 
-_is_compatible(f::FESpace,g::FESpace) = f === g 
+_is_compatible(f::FESpace,g::FESpace) = @notimplemented
+_is_compatible(f::SingleFieldFESpace,g::SingleFieldFESpace) = f === g 
 _is_compatible(f::AbstractTrialFESpace,g::FESpace) = _is_compatible(get_fe_space(f),g)
 _is_compatible(f::FESpace,g::AbstractTrialFESpace) = _is_compatible(f,get_fe_space(g))
 _is_compatible(f::AbstractTrialFESpace,g::AbstractTrialFESpace) = _is_compatible(get_fe_space(f),get_fe_space(g))

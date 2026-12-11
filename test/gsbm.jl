@@ -180,7 +180,7 @@ out_data = NonlinearROMs.fetch_data(solver,targets)
 ŷ = copy(out_data)
 _ = ZScore(ŷ;normalise=true)
 
-projection_y = output
+projection_y = project(loss.loss_projection,output)
 projection_ŷ = project(loss.neural_loss_projection,ŷ)
 @assert size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
 projection_e = projection_ŷ .- projection_y

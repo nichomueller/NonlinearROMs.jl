@@ -217,7 +217,7 @@ CellPoints(celldofs::CellDof) = CellPoints(get_cell_dof_points(celldofs))
 CellPoints(V::FESpace) = CellPoints(get_fe_dof_basis(V))
 
 # physical coordinates, per cell
-function get_cell_coordinates(x::CellPoints)
+function CellData.get_cell_coordinates(x::CellPoints)
   get_data(change_domain(x.cellpoint,PhysicalDomain()))
 end
 

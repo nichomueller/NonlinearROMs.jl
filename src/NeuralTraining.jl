@@ -159,19 +159,27 @@ function get_data_loader(
     dropped = ns % batchsize
     @warn "Dropping the last $dropped of $ns samples every epoch because `partial=false` and `shuffle=false` (batchsize=$batchsize)."
   end
-  ldata = _loader_data(get_loss(solver),data)
+  ldata = get_loaded_data(get_loss(solver),data)
   MLUtils.DataLoader(ldata;batchsize,shuffle=do_shuffle,partial,rng,kwargs...)
 end
 
-_loader_data(loss,data) = data
+# normalised point values of the targets → values compared with the prediction by `loss`
+project_targets(loss,targets) = targets
+project_targets(loss::ProjectionLoss,targets) = project(loss.loss_projection,targets)
+
+function get_loaded_data(loss,data)
+  input,output = data
+  (input=input,output=project_targets(loss,output))
+end
 
 # the sample indices are batched (and shuffled) together with the inputs and the
 # outputs, so that each batch knows which norm matrices it needs
-function _loader_data(loss::ParamProjectionEnergyLoss,data)
+function get_loaded_data(loss::ParamProjectionEnergyLoss,data)
   ns = num_samples(first(data))
   np = param_length(loss.metadata.vals)
   @check np == ns "the parametric norm has $np samples, but the data has $ns"
-  (data...,index=collect(1:ns))
+  input,output = data
+  (input=input,output=project_targets(loss,output),index=collect(1:ns))
 end
 
 function get_data_loader(
@@ -185,7 +193,7 @@ function get_data_loader(
 
   batchsize = resolve_batch_size(solver,data)
   dloader_kwargs = isnothing(shuffle) ? kwargs : (;shuffle,kwargs...)
-  AutoregressiveDataLoader(data;batchsize,partial,rng,dloader_kwargs...)
+  AutoregressiveDataLoader(get_loss(solver),data;batchsize,partial,rng,dloader_kwargs...)
 end
 
 function train(solver::NeuralSolver,data,stats;rng=Random.default_rng(),seed=1234,kwargs...)
@@ -324,8 +332,12 @@ end
 # scaled so that both loaders yield (at least) the same number of batches, to be
 # zipped in the training loop. partial=false keeps every batch the same shape, so
 # each step is compiled once
-function AutoregressiveDataLoader((input,output);batchsize,partial=false,kwargs...)
+function AutoregressiveDataLoader(loss,(input,output);batchsize,partial=false,kwargs...)
   one_step_data,pushforward_data = rollout_data(input,output)
+  # only the targets are projected: the states fed back as inputs stay point values
+  proj_output(data) = merge(data,(output=project_targets(loss,data.output),))
+  one_step_data = proj_output(one_step_data)
+  pushforward_data = proj_output(pushforward_data)
   one_step = MLUtils.DataLoader(one_step_data;batchsize,partial,kwargs...)
   nb = length(one_step)
   pf_batchsize = max(1,fld(MLUtils.numobs(pushforward_data),nb))

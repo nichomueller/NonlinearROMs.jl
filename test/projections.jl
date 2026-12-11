@@ -138,15 +138,9 @@ end
   @test get_free_dof_values(uh_coarse_composed) ≈ get_free_dof_values(uh_coarse_direct) atol=1e-5
 end
 
-@testset "L2Projection exactness (known limitation)" begin
-  # explain.md's own suggested test: "L2Projection of a polynomial in U_h is
-  # exact". It currently is NOT: `build_projection` (shared with the nodal
-  # `Projection`) matches each dof to the *single* point coincident with its
-  # own node (a 0/1 indicator match), not a quadrature-weighted integral
-  # `∫φᵢ v dx ≈ Σⱼ φᵢ(xⱼ) wⱼ v(xⱼ)` -- there is no `wⱼ` anywhere in
-  # `build_projection`. So `M⁻¹P` is not a real L2 projection whenever
-  # `points` are nodal rather than an actual weighted quadrature rule; this
-  # needs a dedicated, quadrature-weight-aware `B`/`P` to fix properly.
+@testset "L2Projection exactness" begin
+  # with one space, the L2 projection of the interpolant is the interpolant itself:
+  # a polynomial in the space must be reproduced exactly
   V = TestFESpace(model,ReferenceFE(lagrangian,Float64,2);conformity=:H1)
   pts = EvaluationPoints(V)
   poly(x) = x[1]^2 + 2*x[1]*x[2] - x[2]^2 + 1.0
@@ -154,5 +148,5 @@ end
   data = NonlinearROMs.dataset(NonlinearROMs.interp(uh,pts))
   proj = L2Projection(V,pts;lumped=false)
   uh2 = interpolate(proj,data)
-  @test_broken get_free_dof_values(uh2) ≈ get_free_dof_values(uh) atol=1e-3
+  @test get_free_dof_values(uh2) ≈ get_free_dof_values(uh) atol=1e-3
 end
