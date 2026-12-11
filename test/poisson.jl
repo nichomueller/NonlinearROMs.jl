@@ -56,10 +56,6 @@ dir = datadir("poisson")
 features(μ) = FeatureBundle((aμ(μ),fμ(μ),gμ(μ),hμ(μ)))
 points = EvaluationPoints(test)
 
-srcpoints = EvaluationPoints(test1)
-dstpoints = EvaluationPoints(test2)
-graph = build_graph(srcpoints,dstpoints;radius=1/N)
-
 # The loss is assembled on `test` itself here (the simplest, best-behaved
 # choice: same mesh, same order as the training/prediction space). A loss on
 # a genuinely different (e.g. finer) mesh is a harder case -- see
@@ -93,3 +89,18 @@ end
   pred2_uhμ = interpolate(out_projection(μ),pred2)
   visualise(dir,uhμ,pred2_uhμ;variable_name="uh_fno")
 end
+
+graph = build_graph(points;radius=1/N)
+meas1 = InducedMeasure(graph)
+model1 = KernelNeuralModel(meas1;hidden_layers=(16,16),activation=tanh)
+solver1 = NeuralSolver(model1;epochs=200,loss,print_every=50)
+op1 = neural_operator(solver1,features(μ_train),uhμ_train,points)
+pred1 = solve(solver1,op1,features(μ),points)
+
+pred1_uhμ = interpolate(out_projection(μ),pred1)
+visualise(dir,uhμ,pred1_uhμ;variable_name="uh_gno")
+
+proj = Projection(test,points)
+P = proj.projection
+o = ones(size(P,2))
+P*o ≈ ones(size(P,1))

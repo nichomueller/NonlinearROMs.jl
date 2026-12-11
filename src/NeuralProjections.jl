@@ -228,6 +228,36 @@ function build_evaluation(space::AbstractTrialFESpace,points::EvaluationPoints)
   build_evaluation(get_fe_space(space),points)
 end
 
+# needed for the L2 projection
+
+function weight_map(quad::CellQuadrature)
+  dds = quad.data_domain_style
+  ids = quad.integration_domain_style
+  if dds == ids
+    quad.cell_weight
+  elseif dds == ReferenceDomain() && ids == PhysicalDomain()
+    cell_Jt = lazy_map(∇,get_cell_map(quad.trian))
+    cell_Jtx = lazy_map(evaluate,cell_Jt,quad.cell_point)
+    cell_meas = lazy_map(Broadcasting(meas),cell_Jtx)
+    lazy_map(Broadcasting(*),quad.cell_weight,cell_meas)
+  elseif dds == ReferenceDomain() && ids == ReferenceDomain()
+    cell_map = Fill(GenericField(identity),num_cells(quad.trian))
+    cell_Jt = lazy_map(∇,cell_map)
+    cell_Jtx = lazy_map(evaluate,cell_Jt,quad.cell_point)
+    cell_meas = lazy_map(Broadcasting(meas),cell_Jtx)
+    lazy_map(Broadcasting(*),quad.cell_weight,cell_meas)
+  else
+    @notimplemented
+  end
+end
+
+function build_quad_weights(space::FESpace,dΩ::Measure)
+  dΩ = get_measure(space)
+  nc = _num_comps(get_fe_dof_basis(space))
+  w = reduce(vcat,weight_map(dΩ.quad))
+  Diagonal(repeat(w;inner=nc))
+end
+
 function num_dofs(space::FESpace)
   num_free_dofs(space) + num_dirichlet_dofs(space)
 end
@@ -295,10 +325,12 @@ function Projection(space::FESpace,points::EvaluationPoints)
 end
 
 function L2Projection(space::FESpace,points::EvaluationPoints;lumped=false)
-  M = lumped ? assemble_lumped_mass(space) : assemble_mass(space)
-  P = build_projection(space,points)
+  M = lumped ? assemble_lumped_mass(space) : assemble_mass(space) # ndofs x ndofs
+  E = build_evaluation(space,points) # npoints x ndofs
+  W = build_quad_weights(space,points) # npoints x npoints
+  P = M \ (E' * W)
   diri = get_diri_values(space)
-  LinearProjection(space,points,M \ Matrix(P),diri)
+  LinearProjection(space,points,P,diri)
 end
 
 const ParamLinearProjection{A<:FESpace,B<:EvaluationPoints,D} = LinearProjection{A,B,<:AbstractParamMatrix,D}
@@ -520,6 +552,12 @@ function _to_mf_dof(dof::Integer,nfree::Integer)
   else
     return nfree - dof
   end
+end
+
+function get_measure(V)
+  Ω = get_triangulation(V)
+  order = get_polynomial_order(V)
+  Measure(Ω,2*order)
 end
 
 function assemble_lumped_mass(V::SingleFieldFESpace)

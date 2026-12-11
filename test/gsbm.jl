@@ -167,8 +167,8 @@ op = neural_operator(solver,features(μ_train),uh_train,points)
 pred = solve(solver,op,features(μ),points)
 
 pred_uh = NonlinearROMs.interpolate(out_projection,pred)
-dir = datadir("gsbm_(16,16)")
-visualise(dir,uh,pred_uh;variable_name="uh_gno")
+dir = datadir("gsbm")
+visualise(dir,uh,pred_uh;variable_name="uh_gno_(16,16)")
 
 # 
 

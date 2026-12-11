@@ -214,12 +214,6 @@ function get_physical_loss(
   return physical_loss
 end
 
-function get_measure(V)
-  Ω = get_triangulation(V)
-  order = get_polynomial_order(V)
-  Measure(Ω,2*order)
-end
-
 meanₚ(a) = a
 meanₚ(a::ParamBlock) = mean(a.data)
 
