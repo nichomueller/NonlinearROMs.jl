@@ -495,7 +495,11 @@ function TraceableSparseMatrix(a::ConsecutiveParamSparseMatrixCSC)
 end
 
 traceable(a::NeuralProjection) = a 
-traceable(a::LinearProjection) = TraceableProjection(a.projection,a.dirichlet)
+# in TData: the projections act on the data of the network
+traceable(a::LinearProjection) = TraceableProjection(_tdata(a.projection),_tdata(a.dirichlet))
+
+_tdata(a::AbstractArray{<:Number}) = TData.(a)
+_tdata(a::AbstractVector{<:AbstractArray}) = map(_tdata,a) # one array per field
 traceable(a::RieszProjection) = traceable(a.projection)
 
 # used for the losses
@@ -511,6 +515,9 @@ function TraceableProjection(a::LinearProjection)
     traceable(a.dirichlet)
   )
 end
+
+get_projection(a::TraceableProjection) = a.projection
+get_dirichlet(a::TraceableProjection) = a.dirichlet
 
 _project(a::TraceableProjection,x) = a.projection * x
 

@@ -356,12 +356,12 @@ end
 
 # values common to all the samples, of size (1,1,n)
 function _select_samples(vals::AbstractVector,index)
-  TData.(reshape(vals,1,1,:))
+  reshape(vals,1,1,:)
 end
 
 # values of the samples `index`, from size (n,nsamples) to size (1,K,n)
 function _select_samples(vals::AbstractMatrix,index)
-  TData.(reshape(permutedims(vals[:,index]),1,length(index),:))
+  reshape(permutedims(vals[:,index]),1,length(index),:)
 end
 
 _num_samples(vals::AbstractVector) = nothing

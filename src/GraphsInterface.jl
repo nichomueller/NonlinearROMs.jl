@@ -20,7 +20,6 @@ num_edges(g::AbstractGraph) = @abstractmethod
 get_src_ids(g::AbstractGraph) = @abstractmethod
 get_dst_ids(g::AbstractGraph) = @abstractmethod
 get_edge_weights(g::AbstractGraph) = @abstractmethod
-induced_subgraph(g::AbstractGraph,indices) = @abstractmethod
 
 function has_edge(g::AbstractGraph,s::Integer,d::Integer)
   srcs,dsts = get_src_ids(g),get_dst_ids(g)
@@ -96,75 +95,6 @@ function Base.copy(g::WeightedGraph{D}) where D
   WeightedGraph{D}(copy(g.src_ids),copy(g.dst_ids),copy(g.weights),g.nvertices)
 end
 
-"""
-    struct NystromSubgraph{A<:AbstractGraph,B<:AbstractVector{<:Integer}} <: AbstractGraph
-      graph::A
-      vertex_map::B
-    end
-
-`graph` is the induced subgraph on a random subset of vertices (a Nyström
-landmark subsample), `vertex_map[i]` the original vertex id of its `i`-th
-vertex.
-"""
-struct NystromSubgraph{D,A<:AbstractGraph{D},B<:AbstractVector{<:Integer}} <: AbstractGraph{D}
-  graph::A
-  vertex_map::B
-end
-
-function NystromSubgraph(indices::AbstractVector,g::AbstractGraph)
-  g′,vmap = induced_subgraph(g,indices)
-  NystromSubgraph(g′,vmap)
-end
-
-function NystromSubgraph(rng::AbstractRNG,g::AbstractGraph;subgraph_size=100)
-  n = num_vertices(g)
-  i = randperm(rng,n)
-  indices = i[1:min(subgraph_size,n)]
-  NystromSubgraph(indices,g)
-end
-
-function NystromSubgraph(g::AbstractGraph;kwargs...)
-  NystromSubgraph(Random.default_rng(),g;kwargs...)
-end
-
-num_vertices(g::NystromSubgraph) = num_vertices(g.graph)
-num_edges(g::NystromSubgraph) = num_edges(g.graph)
-get_src_ids(g::NystromSubgraph) = get_src_ids(g.graph)
-get_dst_ids(g::NystromSubgraph) = get_dst_ids(g.graph)
-get_edge_weights(g::NystromSubgraph) = get_edge_weights(g.graph)
-
-Base.copy(g::NystromSubgraph) = NystromSubgraph(copy(g.graph),copy(g.vertex_map))
-
-"""
-    induced_subgraph(g::AbstractGraph,indices::AbstractVector{<:Integer}) -> (subgraph,vertex_map)
-
-The subgraph induced by `indices`: keeps every edge whose two
-endpoints are both in `indices`, relabelled onto `1:length(indices)`.
-`vertex_map[i]` is the original id of the new vertex `i`.
-"""
-function induced_subgraph(g::WeightedGraph{D},indices::AbstractVector{<:Integer}) where D
-  allunique(indices) || throw(ArgumentError("Vertices in subgraph list must be unique"))
-
-  vertex_map = collect(indices)
-  vset = Set(vertex_map)
-  newid = Dict(v => i for (i,v) in enumerate(vertex_map))
-
-  srcs,dsts,ws = get_src_ids(g),get_dst_ids(g),get_edge_weights(g)
-  I = eltype(srcs)[]
-  J = eltype(dsts)[]
-  W = eltype(ws)[]
-  for k in eachindex(srcs)
-    s,d = srcs[k],dsts[k]
-    (s in vset && d in vset) || continue
-    push!(I,newid[s])
-    push!(J,newid[d])
-    push!(W,ws[k])
-  end
-
-  m = length(vertex_map)
-  WeightedGraph{D}(I,J,W,m),vertex_map
-end
-
 # utils
 
 """
@@ -207,19 +137,166 @@ function build_graph(coords::AbstractVector{<:Point{D,T}};radius=1.0,scale=10) w
   WeightedGraph{D}(I,J,W,length(coords))
 end
 
-function build_subgraph(coords::AbstractVector{<:Point};subgraph_size=100,kwargs...)
-  coordmat = hcat(map(x -> SVector(Tuple(x)),coords)...)
-  k = kmeans(coordmat,subgraph_size)
-  g = build_graph(coords;kwargs...)
-  NystromSubgraph(k,g)
+"""
+    abstract type LandmarkSampling end
+
+Strategy for selecting the landmarks of a Nyström graph (see
+[`select_landmarks`](@ref)): a subset of the points over which the kernel
+integral is computed.
+"""
+abstract type LandmarkSampling end
+
+"""
+    struct RandomSampling <: LandmarkSampling end
+
+Landmarks drawn uniformly at random, without replacement.
+"""
+struct RandomSampling <: LandmarkSampling end
+
+"""
+    struct FarthestPointSampling <: LandmarkSampling end
+
+Greedy farthest-point sampling: the first landmark is the point closest to the
+centroid of the points, every next one the point farthest from the landmarks
+selected so far. Deterministic; the largest distance from a point to its closest
+landmark is within a factor 2 of the smallest achievable with the same number of
+landmarks. Costs `O(N*n)` for `N` points and `n` landmarks.
+"""
+struct FarthestPointSampling <: LandmarkSampling end
+
+"""
+    struct KMeansSampling <: LandmarkSampling
+      maxiter::Int
+    end
+
+k-means clustering of the points, every centroid replaced by its closest point:
+the landmarks follow the density of the points. Two centroids may share their
+closest point, in which case fewer landmarks than requested are returned.
+"""
+struct KMeansSampling <: LandmarkSampling
+  maxiter::Int
 end
 
-function get_centers(x::AbstractVector{Point{D,T}},n::Int) where {D,T}
-  x′ = hcat(map(x -> SVector(Tuple(x)),x)...)
-  k = kmeans(x′,n)
-  c = zeros(Point{D,T},n)
-  for i in 1:n
-    c[i] = Point{D,T}(Tuple(k.centers[i]))
+KMeansSampling(;maxiter=100) = KMeansSampling(maxiter)
+
+"""
+    select_landmarks(coords,n;sampling=FarthestPointSampling(),rng=Random.default_rng())
+      -> Vector{Int}
+
+Ids of `n` landmarks among `coords` (at most `n` for [`KMeansSampling`](@ref)),
+selected with `sampling`.
+"""
+function select_landmarks(
+  coords::AbstractVector{<:Point},
+  n::Integer;
+  sampling::LandmarkSampling=FarthestPointSampling(),
+  rng::AbstractRNG=Random.default_rng()
+  )
+
+  @check 1 <= n <= length(coords) "The number of landmarks must be in 1:$(length(coords)), got $n"
+  _select_landmarks(sampling,rng,coords,n)
+end
+
+"""
+    build_graph(coords,landmarks::AbstractVector{<:Integer};radius=1.0,scale=10) -> WeightedGraph
+
+Nyström graph on `coords`: an edge `landmarks[k] -> i` for every point `i` and
+landmark within `radius` of it, so that the kernel integral at every point is
+the mean over the landmarks in its ball,
+`(K v)(x) ≈ 1/|L(x)| Σ_{y ∈ L(x)} κ(x,y,...) v(y)`. The vertices are all the
+points, with their original ids (the landmark ids are the sources of the edges),
+so the graph is used as any radius graph: the data lives at every point, and no
+map between the landmarks and the points is needed.
+
+A point with no landmark within `radius` is connected to its closest landmark,
+so every vertex has at least one incoming edge; a radius larger than the
+largest distance from a point to its closest landmark avoids this. The edge
+weights are the edge lengths divided by the longest one, as in
+[`build_graph`](@ref)`(coords)`.
+"""
+function build_graph(
+  coords::AbstractVector{<:Point{D}},
+  landmarks::AbstractVector{<:Integer};
+  radius=1.0,
+  scale=10
+  ) where D
+
+  @check allunique(landmarks) "The landmarks must be unique"
+  @check all(l -> 1 <= l <= length(coords),landmarks) "The landmarks must be ids of the points"
+  r = float(radius)
+  cmax = isempty(coords) ? zero(r) : maximum(norm,coords)
+  rtol = r + scale*max(eps(r),eps(float(cmax)))
+
+  x = map(c -> SVector(Tuple(c)),coords)
+  tree = BallTree(x[landmarks])
+
+  I = Int[]
+  J = Int[]
+  W = TData[]
+  for (i,xi) in enumerate(x)
+    near = inrange(tree,xi,rtol)
+    isempty(near) && (near = first(knn(tree,xi,1)))
+    for k in near
+      push!(I,landmarks[k])
+      push!(J,i)
+      push!(W,norm(xi-x[landmarks[k]]))
+    end
   end
-  c
+
+  wmax = maximum(W;init=zero(TData))
+  wmax > 0 && (W ./= wmax)
+  WeightedGraph{D}(I,J,W,length(coords))
+end
+
+"""
+    build_nystrom_graph(coords;num_landmarks,radius=1.0,sampling=FarthestPointSampling(),
+      rng=Random.default_rng(),scale=10) -> WeightedGraph
+
+[`build_graph`](@ref)`(coords,landmarks)` with `num_landmarks` landmarks selected
+by [`select_landmarks`](@ref).
+"""
+function build_nystrom_graph(
+  coords::AbstractVector{<:Point};
+  num_landmarks::Integer,
+  sampling::LandmarkSampling=FarthestPointSampling(),
+  rng::AbstractRNG=Random.default_rng(),
+  kwargs...
+  )
+
+  landmarks = select_landmarks(coords,num_landmarks;sampling,rng)
+  build_graph(coords,landmarks;kwargs...)
+end
+
+# utils
+
+function _select_landmarks(::LandmarkSampling,rng,coords,n)
+  @abstractmethod
+end
+
+function _select_landmarks(::RandomSampling,rng,coords,n)
+  sort(randperm(rng,length(coords))[1:n])
+end
+
+function _select_landmarks(::FarthestPointSampling,rng,coords,n)
+  x = map(c -> SVector(Tuple(c)),coords)
+  xc = sum(x)/length(x)
+  start = argmin(map(xi -> norm(xi-xc),x))
+  ids = [start]
+  dist = map(xi -> norm(xi-x[start]),x) # distance to the closest landmark
+  for _ in 2:n
+    next = argmax(dist)
+    push!(ids,next)
+    for i in eachindex(x)
+      dist[i] = min(dist[i],norm(x[i]-x[next]))
+    end
+  end
+  ids
+end
+
+function _select_landmarks(s::KMeansSampling,rng,coords,n)
+  x = reduce(hcat,map(c -> collect(Tuple(c)),coords))
+  centers = kmeans(x,n;maxiter=s.maxiter,rng).centers
+  tree = KDTree(x)
+  ids,_ = knn(tree,centers,1)
+  sort(unique(first.(ids)))
 end

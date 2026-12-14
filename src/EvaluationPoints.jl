@@ -256,8 +256,16 @@ end
 
 # graphs
 
-function build_graph(x::EvaluationPoints;kwargs...)
-  build_graph(get_points(x);kwargs...)
+function build_graph(x::EvaluationPoints,args...;kwargs...)
+  build_graph(get_points(x),args...;kwargs...)
+end
+
+function build_nystrom_graph(x::EvaluationPoints;kwargs...)
+  build_nystrom_graph(get_points(x);kwargs...)
+end
+
+function select_landmarks(x::EvaluationPoints,n::Integer;kwargs...)
+  select_landmarks(get_points(x),n;kwargs...)
 end
 
 # convert to dataset

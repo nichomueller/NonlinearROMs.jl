@@ -93,8 +93,15 @@ function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
   InducedMeasure(message_rule,args...;kwargs...)
 end
 
+"""
+    NystromMeasure(points;num_landmarks,radius,sampling=FarthestPointSampling(),
+      message_rule=MPRule(),kwargs...) -> GraphMeasure
+
+Graph measure of a Nyström graph (see [`build_nystrom_graph`](@ref)): the kernel
+integral at every point is the mean over the landmarks within `radius`.
+"""
 function NystromMeasure(rule::MPRule,args...;kwargs...)
-  graph = build_subgraph(args...;kwargs...)
+  graph = build_nystrom_graph(args...;kwargs...)
   InducedMeasure(rule,graph)
 end
 
@@ -114,19 +121,20 @@ function integration(a::AbstractData,meas::GraphMeasure)
 end
 
 """
-    struct ProjectionMeasure{A<:LinearProjection,B<:InducedMeasure,C<:AbstractMatrix} <: InducedMeasure
+    struct ProjectionMeasure{A<:NeuralProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
       projection::A
-      evaluation::C
-      measure::B
+      evaluation::B
+      measure::C
     end
 
 Discretisation of the kernel integral `(K v)(x) = ∫ κ(x,y,...) v(y) dy` on a (scalar)
-FE space `V` (the integration space, `projection.space`). The data of a kernel layer
-lives at the evaluation points `projection.points`; the integral is computed on the
-DoFs of `V`:
+FE space `V` (the integration space). Built by `InducedMeasure(Projection(V,points))`:
+the data of a kernel layer lives at the evaluation points; the integral is computed on
+the DoFs of `V`:
 
 1. the inputs of `κ` and the hidden state `v` are projected onto `V`, one latent
-   channel at a time (`P = projection.projection`: points → DoFs);
+   channel at a time (`projection`, the traceable, single precision version of the
+   projection onto `V`: points → DoFs);
 2. the integral is assembled with the row-normalised mass matrix `D⁻¹M` of `V`, where
    `M_ij = ∫ φ_i φ_j` and `D = diag(Σ_j M_ij)`, i.e.
    `(K v)_i = Σ_j (M_ij/D_ii) κ(y_i,y_j,...) v_j`: `measure` is the graph of the nonzeros
@@ -140,7 +148,7 @@ that reproduces constants: `M` only couples DoFs whose basis functions overlap, 
 integral is local, not over `Ω`. The row sums must be positive (they are not, e.g., for
 P2 simplices).
 """
-struct ProjectionMeasure{A<:LinearProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
+struct ProjectionMeasure{A<:NeuralProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
   projection::A
   evaluation::B
   measure::C
@@ -151,7 +159,7 @@ function InducedMeasure(projection::NoProjection,args...;kwargs...)
 end
 
 function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule(),kwargs...)
-  P = projection.projection
+  P = get_projection(projection)
   msg = """
   The integration space must be scalar-valued: each latent channel of the kernel
   layer is projected onto it and integrated as a scalar field
@@ -164,7 +172,7 @@ function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule
   graph = WeightedGraph{D}(TData.(Diagonal(inv.(d))*M))
   measure = InducedMeasure(message_rule,graph;kwargs...)
   evaluation = build_evaluation(projection.space,projection.points)
-  ProjectionMeasure(projection,evaluation,measure)
+  ProjectionMeasure(traceable(projection),TData.(evaluation),measure)
 end
 
 get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)
@@ -273,7 +281,7 @@ end
 
 # utils
 
-_to_dofs(meas::ProjectionMeasure,v::AbstractData) = _channel_mul(meas.projection.projection,v)
+_to_dofs(meas::ProjectionMeasure,v::AbstractData) = _channel_mul(get_projection(meas.projection),v)
 _to_points(meas::ProjectionMeasure,v::AbstractData) = _channel_mul(meas.evaluation,v)
 
 function _channel_mul(A::AbstractMatrix,v::AbstractData)

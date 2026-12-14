@@ -63,6 +63,7 @@ using GridapROMs.RBSteady
 using GridapROMs.RBTransient
 using GridapROMs.Utils
 
+import Clustering: kmeans
 import DataStructures: OrderedDict
 import Gridap.Fields: GenericField
 import Gridap.Geometry: Grid
@@ -137,8 +138,12 @@ include("DataInterface.jl")
 
 export AbstractGraph
 export WeightedGraph
-export NystromSubgraph
-export induced_subgraph
+export LandmarkSampling
+export RandomSampling
+export FarthestPointSampling
+export KMeansSampling
+export select_landmarks
+export build_nystrom_graph
 export gather_data
 export scatter_data
 export attention
@@ -168,6 +173,7 @@ include("Losses.jl")
 
 export InducedMeasure
 export GraphMeasure
+export NystromMeasure
 export MPRule
 export PlainMP
 export AnchoredMP

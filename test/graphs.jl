@@ -4,7 +4,7 @@ using Random
 using Gridap
 using NonlinearROMs
 
-using NonlinearROMs: WeightedGraph,NystromSubgraph,induced_subgraph,
+using NonlinearROMs: WeightedGraph,
   num_vertices,num_edges,
   get_src_ids,get_dst_ids,get_edge_weights,
   has_edge,outneighbors,inneighbors,out_weights,in_weights,
@@ -71,34 +71,65 @@ end
   end
 end
 
-@testset "NystromSubgraph / induced_subgraph" begin
+@testset "Landmarks & Nyström graphs" begin
   N = 10
   coords = [Point(i/N,j/N) for i in 0:N for j in 0:N]
-  g = build_graph(coords;radius=0.2)
+  npts = length(coords)
+  n = 12
 
-  sub_n = 10
-  sub = NystromSubgraph(g;subgraph_size=sub_n)
-  @test num_vertices(sub.graph) == sub_n
-  @test num_vertices(sub) == sub_n
-  @test length(sub.vertex_map) == sub_n
-  @test allunique(sub.vertex_map)
+  # distance from every point to its closest landmark
+  fill_distance(ids) = maximum(x -> minimum(l -> norm(x-coords[l]),ids),coords)
 
-  # correctness: every subgraph edge must be a real edge of g between the
-  # mapped vertices
-  for k in eachindex(get_src_ids(sub))
-    s,d = get_src_ids(sub)[k],get_dst_ids(sub)[k]
-    @test has_edge(g,sub.vertex_map[s],sub.vertex_map[d])
+  for sampling in (RandomSampling(),FarthestPointSampling(),KMeansSampling())
+    ids = select_landmarks(coords,n;sampling,rng=MersenneTwister(1))
+    @test allunique(ids)
+    @test all(i -> 1 <= i <= npts,ids)
+    @test sampling isa KMeansSampling ? length(ids) <= n : length(ids) == n
   end
 
-  # completeness: no edge of g between two selected vertices is missing
-  vset = Set(sub.vertex_map)
-  expected_ne = count(
-    k -> get_src_ids(g)[k] in vset && get_dst_ids(g)[k] in vset,
-    eachindex(get_src_ids(g))
-  )
-  @test num_edges(sub) == expected_ne
+  # farthest-point sampling is deterministic, and covers the points at least as well as
+  # random landmarks (here: much better)
+  fps = select_landmarks(coords,n;sampling=FarthestPointSampling())
+  @test fps == select_landmarks(coords,n;sampling=FarthestPointSampling())
+  rnd = select_landmarks(coords,n;sampling=RandomSampling(),rng=MersenneTwister(1))
+  @test fill_distance(fps) <= fill_distance(rnd)
+  @test_throws AssertionError select_landmarks(coords,npts+1)
 
-  @test_throws ArgumentError induced_subgraph(g,[1,1,2])
+  # the sources are the landmarks, the destinations every point, with their original ids
+  radius = 0.3
+  g = build_graph(coords,fps;radius)
+  @test num_vertices(g) == npts
+  @test Set(get_src_ids(g)) ⊆ Set(fps)
+  @test Set(get_dst_ids(g)) == Set(1:npts)
+
+  # every edge joins a point to a landmark within the radius (or to its closest landmark,
+  # when no landmark is within the radius), and every landmark within the radius is used
+  wmax = maximum(k -> norm(coords[get_src_ids(g)[k]]-coords[get_dst_ids(g)[k]]),1:num_edges(g))
+  for i in 1:npts
+    srcs = inneighbors(g,i)
+    near = filter(l -> norm(coords[l]-coords[i]) <= radius + 1e-10,fps)
+    if isempty(near)
+      @test srcs == [argmin(l -> norm(coords[l]-coords[i]),fps)]
+    else
+      @test sort(srcs) == sort(near)
+    end
+    for (s,w) in zip(srcs,in_weights(g,i))
+      @test w ≈ norm(coords[s]-coords[i])/wmax atol=1e-5
+    end
+  end
+
+  # a small radius leaves points without landmarks: they get their closest one
+  g_small = build_graph(coords,fps;radius=0.01)
+  @test all(i -> length(inneighbors(g_small,i)) == 1,1:npts)
+
+  @test_throws AssertionError build_graph(coords,[1,1,2];radius)
+
+  # the Nyström measure averages over the landmarks: constants are integrated exactly
+  g_nys = build_nystrom_graph(coords;num_landmarks=n,radius)
+  @test get_src_ids(g_nys) == get_src_ids(g)
+  meas = NystromMeasure(coords;num_landmarks=n,radius)
+  c = 1.5f0
+  @test all(x -> isapprox(x,c;atol=1e-5),integration(fill(c,2,num_edges(meas),3),meas))
 end
 
 @testset "InducedMeasure, gather_data, scatter_data & attention" begin
