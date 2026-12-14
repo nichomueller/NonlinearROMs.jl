@@ -109,23 +109,50 @@ function to_device_loss(loss::ProjectionEnergyLoss)
 end
 
 # the parametric norm values stay on the host: each batch selects (and moves to the
-# device) the values of its own samples, see `train_model!`
+# device) the values of its own samples, see `batch_values`
 function to_device_loss(loss::ParamProjectionEnergyLoss)
   meta = loss.metadata
   dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals)
   ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
 end
 
+# as above, the matrices and vectors of the residual stay on the host
+function to_device_loss(loss::PhysicsInformedLoss)
+  m = loss.metadata
+  dev_meta = ResidualLossCache(
+    m.projection |> XDEV,
+    m.rows |> XDEV,
+    m.cols |> XDEV,
+    m.jacobian,
+    m.residual,
+    m.riesz |> XDEV,
+    m.scaling |> XDEV,
+    m.ndofs
+  )
+  PhysicsInformedLoss(to_device_loss(loss.loss),dev_meta,loss.λ)
+end
+
+get_device_batch(loss,(x,y)) = (x |> XDEV,y |> XDEV)
+
+function get_device_batch(loss::ParamProjectionEnergyLoss,(x,y,index))
+  (x |> XDEV,y |> XDEV,batch_values(loss,index) |> XDEV)
+end
+
+function get_device_batch(loss::PhysicsInformedLoss,(x,y,index))
+  (x |> XDEV,y |> XDEV,batch_values(loss,index) |> XDEV)
+end
+
 function train!(solver::NeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = to_device_loss(get_loss(solver))
+  loss = to_device_loss(set_scaling(get_loss(solver),stats))
   logger = get_logger(solver)
-  to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
-  train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
+  to_device_batch(batch) = get_device_batch(loss,batch)
+  train_model!(train_state,dataloader,stats,lr_scheduler,step_loss(loss),to_device_batch;logger)
 end
 
 function train!(solver::RolloutNeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
+  @notimplementedif isa(get_loss(solver),PhysicsInformedLoss) "Physics-informed losses do not support rollout training"
   loss = to_device_loss(get_loss(solver))
   logger = get_logger(solver)
   to_device_batch((x_batch,y_batch)) = (x_batch |> XDEV,y_batch |> XDEV)
@@ -166,6 +193,7 @@ end
 # normalised point values of the targets → values compared with the prediction by `loss`
 project_targets(loss,targets) = targets
 project_targets(loss::ProjectionLoss,targets) = project(loss.loss_projection,targets)
+project_targets(loss::PhysicsInformedLoss,targets) = project_targets(loss.loss,targets)
 
 function get_loaded_data(loss,data)
   input,output = data
@@ -173,13 +201,25 @@ function get_loaded_data(loss,data)
 end
 
 # the sample indices are batched (and shuffled) together with the inputs and the
-# outputs, so that each batch knows which norm matrices it needs
-function get_loaded_data(loss::ParamProjectionEnergyLoss,data)
+# outputs, so that each batch knows which values it needs
+function get_loaded_data(loss::Union{ParamProjectionEnergyLoss,PhysicsInformedLoss},data)
   ns = num_samples(first(data))
-  np = param_length(loss.metadata.vals)
-  @check np == ns "the parametric norm has $np samples, but the data has $ns"
+  check_num_samples(loss,ns)
   input,output = data
   (input=input,output=project_targets(loss,output),index=collect(1:ns))
+end
+
+check_num_samples(loss,ns::Int) = nothing
+
+function check_num_samples(loss::ParamProjectionEnergyLoss,ns::Int)
+  np = param_length(loss.metadata.vals)
+  @check np == ns "the parametric norm has $np samples, but the data has $ns"
+end
+
+function check_num_samples(loss::PhysicsInformedLoss,ns::Int)
+  np = size(loss.metadata.residual,2)
+  @check np == ns "the residual has $np samples, but the data has $ns"
+  check_num_samples(loss.loss,ns)
 end
 
 function get_data_loader(
@@ -241,72 +281,6 @@ function train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_b
           _,loss_val,_,train_state = Lux.Training.single_train_step!(
             Lux.AutoEnzyme(),
             loss,
-            batch_dev,
-            train_state;
-            return_gradients=Val(false)
-          )
-          current_loss += TData(loss_val)
-        end
-        current_loss /= length(dataloader)
-      end
-
-      step_scheduler!(lr_scheduler,train_state.optimizer_state,epoch,current_loss;verbose=logger.verbose)
-
-      update!(logger,epoch,current_loss)
-    end
-  end
-
-  finalise!(logger)
-  return NeuralOperator(train_state,stats)
-end
-
-function train_model!(
-  train_state,dataloader,stats,lr_scheduler,loss::ParamProjectionEnergyLoss,
-  to_device_batch;logger
-  )
-
-  # (x,y,index) → (x,y,w) on the device, w being the norm values of the batch's samples
-  @unpack rows,cols,vals = loss.metadata
-  vals = get_all_data(vals)
-  # the compiled step only sees the sparsity pattern: the values come with the batch
-  step_loss = ProjectionLoss(
-    loss.loss_projection,
-    loss.neural_loss_projection,
-    BatchEnergyLossCache(rows,cols)
-  )
-
-  function to_device_param_batch((x_batch,y_batch,index))
-    x_dev,y_dev = to_device_batch((x_batch,y_batch))
-    @views w = reshape(permutedims(vals[:,index]),1,length(index),:) # (1,K,nnz)
-    (x_dev,y_dev,TData.(w) |> XDEV)
-  end
-
-  init!(logger)
-
-  # Pre-transfer a static full-batch tensor once to avoid per-epoch host-to-device copies
-  is_shuffled = hasproperty(dataloader,:shuffle) && dataloader.shuffle
-  single_batch_dev = (length(dataloader) == 1 && !is_shuffled) ? to_device_param_batch(first(dataloader)) : nothing
-
-  Reactant.with_config(;dot_general_precision=Reactant.PrecisionConfig.HIGH) do
-    for epoch in 1:logger.max_epochs
-      local current_loss = zero(TData)
-
-      if !isnothing(single_batch_dev)
-        _,loss_val,_,train_state = Lux.Training.single_train_step!(
-          Lux.AutoEnzyme(),
-          step_loss,
-          single_batch_dev,
-          train_state;
-          return_gradients=Val(false)
-        )
-        current_loss = TData(loss_val)
-      else
-        for raw_batch in dataloader
-          batch_dev = to_device_param_batch(raw_batch)
-
-          _,loss_val,_,train_state = Lux.Training.single_train_step!(
-            Lux.AutoEnzyme(),
-            step_loss,
             batch_dev,
             train_state;
             return_gradients=Val(false)

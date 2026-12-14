@@ -392,6 +392,15 @@ for S in (NoRScore,NoZScore,NoMScore),f in (:normalise!,:denormalise!)
   end
 end
 
+# (scale,shift) such that the denormalised data is `data .* scale .+ shift`, per channel
+for S in (NoRScore,NoZScore,NoMScore)
+  @eval _scale_and_shift(::$S) = ([one(TData)],[zero(TData)])
+end
+_scale_and_shift(score::MScore{<:Number}) = ([score.scale],[zero(score.scale)])
+_scale_and_shift(score::MScore) = (score.scale,zero(score.scale))
+_scale_and_shift(score::RScore) = (score.upper .- score.lower,score.lower)
+_scale_and_shift(score::ZScore) = (score.σ,score.μ)
+
 struct NamedScores{A} <: AbstractScore
   scores::A
 end

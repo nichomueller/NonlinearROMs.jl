@@ -159,6 +159,7 @@ export build_projection
 include("NeuralProjections.jl")
 
 export ProjectionLoss
+export PhysicsInformedLoss
 include("Losses.jl")
 
 export InducedMeasure

@@ -10,6 +10,7 @@ runtest(file) = Base.include(Module(Symbol(splitext(file)[1])),joinpath(@__DIR__
 @testset "data_interface" begin runtest("data_interface.jl") end
 @testset "kernel_operators" begin runtest("kernel_operators.jl") end
 @testset "poisson" begin runtest("poisson.jl") end
+@testset "physics-informed loss" begin runtest("physics_loss.jl") end
 @testset "stokes" begin runtest("stokes.jl") end
 @testset "moving poisson" begin runtest("moving_poisson.jl") end
 @testset "heat equation" begin runtest("heat_equation.jl") end

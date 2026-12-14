@@ -315,7 +315,7 @@ get_points(a::LinearProjection) = a.points
 get_projection(a::LinearProjection) = a.projection
 get_dirichlet(a::LinearProjection) = a.dirichlet
 
-_project(a::LinearProjection,x) = a.projection * x .+ a.dirichlet
+_project(a::LinearProjection,x) = a.projection * x
 
 function _interpolate(a::LinearProjection,x)
   nf = num_free_dofs(a.space)
@@ -460,7 +460,7 @@ struct TraceableProjection{A,B} <: NeuralProjection
   dirichlet::B
 end
 
-_project(a::TraceableProjection,x) = a.projection * x .+ a.dirichlet
+_project(a::TraceableProjection,x) = a.projection * x
 
 # utils
 
@@ -644,6 +644,10 @@ end
 assemble_mass(U::AbstractTrialFESpace,V::SingleFieldFESpace=U) = assemble_mass(get_fe_space(U),V)
 assemble_mass(U::SingleFieldFESpace,V::AbstractTrialFESpace) = assemble_mass(U,get_fe_space(V))
 assemble_mass(U::AbstractTrialFESpace,V::AbstractTrialFESpace) = assemble_mass(get_fe_space(U),get_fe_space(V))
+
+function assemble_extended_operator(style::AssembleOperator,op::ParamFEOperator)
+  assemble_extended_operator(style,get_test(op))
+end
 
 function assemble_extended_operator(style::AssembleOperator,V::FESpace)
   A = RBSteady._assemble_operator(style,V,V)
