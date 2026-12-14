@@ -60,7 +60,7 @@ points = EvaluationPoints(test)
 # choice: same mesh, same order as the training/prediction space). A loss on
 # a genuinely different (e.g. finer) mesh is a harder case -- see
 # test/projections.jl, "loss on a finer mesh than the training points".
-loss_projection = L2Projection(test,points)
+loss_projection = RieszProjection(test,points)
 loss = ProjectionLoss(test;loss_projection)
 out_projection = Projection(trial(μ),points)
 

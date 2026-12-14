@@ -378,59 +378,66 @@ function Base.:∘(a::MulfiFieldLinearProjection,b::MulfiFieldLinearProjection)
 end
 
 """
-    struct L2Projection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
+    struct RieszProjection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
       projection::A
-      mass::B
+      riesz::B
     end
 
 L² projection onto an FE space `Va`. The data is only known at the evaluation points,
 so it is first interpolated onto an FE space `Vb` whose nodes belong to the points:
 
-- `L2Projection(Va,points)` takes `Vb = Va`. The interpolant is already in `Va`, so its
+- `RieszProjection(Va,points)` takes `Vb = Va`. The interpolant is already in `Va`, so its
   L² projection is the interpolant itself, i.e. the same as `Projection(Va,points)`;
-- `L2Projection(Va,points) ∘ Projection(Vb,points)` is the L² projection onto `Va` of
-  the interpolant in `Vb`: `Ma⁻¹ * C * Pb`, where `Ma` is the mass matrix of `Va` and
+- `RieszProjection(Va,points) ∘ Projection(Vb,points)` is the L² projection onto `Va` of
+  the interpolant in `Vb`: `Ma⁻¹ * C * Pb`, where `Ma` is the riesz matrix of `Va` and
   `C[i,j] = ∫ ψᵃᵢ ψᵇⱼ`.
 
 Dirichlet DoFs are treated as any other DoF: no boundary value is imposed. For a
-multi-field space there is one mass matrix per field.
+multi-field space there is one riesz matrix per field.
 """
-struct L2Projection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
+struct RieszProjection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
   projection::A
-  mass::B
+  riesz::B
 end
 
-function L2Projection(space::FESpace,points::EvaluationPoints;lumped=false)
-  proj = Projection(space,points)
-  M = lumped ? assemble_lumped_mass(space) : assemble_mass(space)
-  L2Projection(proj,M)
+function RieszProjection(proj::LinearProjection;lumped=false,style=L2())
+  space = get_space(proj)
+  R = lumped && style == L2() ? assemble_lumped_mass(space) : assemble_riesz(space;style)
+  RieszProjection(proj,R)
 end
 
-function L2Projection(space::MultiFieldFESpace,points::EvaluationPoints;lumped=false)
-  proj = Projection(space,points)
-  M = map(space) do f
-    lumped ? assemble_lumped_mass(f) : assemble_mass(f)
+function RieszProjection(proj::MulfiFieldLinearProjection;lumped=false,style=L2())
+  R = map(proj.space) do V
+    lumped && style == L2() ? assemble_lumped_mass(V) : assemble_riesz(V;style)
   end
-  L2Projection(proj,M)
+  RieszProjection(proj,R)
 end
 
-const MultiFieldL2Projection{A<:MulfiFieldLinearProjection,B<:AbstractArray} = L2Projection{A,B}
+function RieszProjection(space::FESpace,points::EvaluationPoints;kwargs...)
+  proj = Projection(space,points)
+  RieszProjection(proj;kwargs...)
+end
 
-Base.length(a::MultiFieldL2Projection) = length(a.projection)
-Base.getindex(a::MultiFieldL2Projection,field::Int) = L2Projection(a.projection[field],a.mass[field])
+H1Projection(args...;kwargs...) = RieszProjection(args...;style=H1(),kwargs...)
+L2Projection(args...;kwargs...) = RieszProjection(args...;style=L2(),kwargs...)
 
-get_space(a::L2Projection) = get_space(a.projection)
-get_points(a::L2Projection) = get_points(a.projection)
-get_projection(a::L2Projection) = get_projection(a.projection)
-get_dirichlet(a::L2Projection) = get_dirichlet(a.projection)
+const MultiFieldRieszProjection{A<:MulfiFieldLinearProjection,B<:AbstractArray} = RieszProjection{A,B}
 
-project(a::L2Projection,data::AbstractData) = project(a.projection,data)
-interpolate(a::L2Projection,data::AbstractData) = interpolate(a.projection,data)
+Base.length(a::MultiFieldRieszProjection) = length(a.projection)
+Base.getindex(a::MultiFieldRieszProjection,field::Int) = RieszProjection(a.projection[field],a.riesz[field])
 
-function Base.:∘(a::L2Projection,b::LinearProjection)
+get_space(a::RieszProjection) = get_space(a.projection)
+get_points(a::RieszProjection) = get_points(a.projection)
+get_projection(a::RieszProjection) = get_projection(a.projection)
+get_dirichlet(a::RieszProjection) = get_dirichlet(a.projection)
+
+project(a::RieszProjection,data::AbstractData) = project(a.projection,data)
+interpolate(a::RieszProjection,data::AbstractData) = interpolate(a.projection,data)
+
+function Base.:∘(a::RieszProjection,b::LinearProjection)
   Pb = get_projection(b) # ndofs_b x npoints_b
-  C = assemble_mass(get_space(b),get_space(a)) # ndofs_a x ndofs_b
-  change_basis = a.mass \ Matrix(C) # ndofs_a x ndofs_b
+  C = assemble_riesz(get_space(b),get_space(a)) # ndofs_a x ndofs_b
+  change_basis = a.riesz \ Matrix(C) # ndofs_a x ndofs_b
 
   P = change_basis * Pb
   d = change_basis * get_dirichlet(b)
@@ -438,7 +445,7 @@ function Base.:∘(a::L2Projection,b::LinearProjection)
   LinearProjection(get_space(a),get_points(b),P,d)
 end
 
-function Base.:∘(a::MultiFieldL2Projection,b::MulfiFieldLinearProjection)
+function Base.:∘(a::MultiFieldRieszProjection,b::MulfiFieldLinearProjection)
   @check length(a) == length(b) "The projections must have the same number of fields"
   P,diri = map(1:length(a)) do field
     ab = a[field] ∘ b[field]
@@ -447,20 +454,66 @@ function Base.:∘(a::MultiFieldL2Projection,b::MulfiFieldLinearProjection)
   LinearProjection(get_space(a),get_points(b),P,diri)
 end
 
-Base.:∘(a::L2Projection,b::L2Projection) = a ∘ b.projection
-Base.:∘(a::LinearProjection,b::L2Projection) = a ∘ b.projection
+Base.:∘(a::RieszProjection,b::RieszProjection) = a ∘ b.projection
+Base.:∘(a::LinearProjection,b::RieszProjection) = a ∘ b.projection
+
+traceable(a) = @abstractmethod
+traceable(a::AbstractArray) = TData.(a)
+traceable(a::AbstractSparseMatrix) = TraceableSparseMatrix(a)
+traceable(a::ParamSparseMatrix) = TraceableSparseMatrix(a)
+
+struct TraceableSparseMatrix{A<:AbstractVector,B<:AbstractArray}
+  rows::A
+  cols::A
+  vals::B
+end
+
+function TraceableSparseMatrix(a::SparseMatrixCSC)
+  I,J,V = findnz(a)
+  TraceableSparseMatrix(I,J,TData.(V))
+end
+
+function TraceableSparseMatrix(a::ConsecutiveParamSparseMatrixCSC)
+  I,J,V = findnz(a)
+  TraceableSparseMatrix(I,J,TData.(get_all_data(V)))
+end
 
 traceable(a::NeuralProjection) = a 
 traceable(a::LinearProjection) = TraceableProjection(a.projection,a.dirichlet)
-traceable(a::L2Projection) = traceable(a.projection)
+traceable(a::RieszProjection) = traceable(a.projection)
 
 # used for the losses
+
 struct TraceableProjection{A,B} <: NeuralProjection
   projection::A
   dirichlet::B
 end
 
+function TraceableProjection(a::LinearProjection)
+  TraceableProjection(
+    traceable(a.projection),
+    traceable(a.dirichlet)
+  )
+end
+
 _project(a::TraceableProjection,x) = a.projection * x
+
+struct TraceableRieszProjection{A<:TraceableProjection,B} <: NeuralProjection
+  projection::A
+  riesz::B
+end
+
+function TraceableProjection(a::RieszProjection)
+  tproj = TraceableProjection(a.projection)
+  nfdofs = num_free_dofs(get_space(a.projection))
+  # dense, in double precision: the factor is dense anyway, and CHOLMOD does not support
+  # single precision
+  friesz = Matrix{Float64}(a.riesz[1:nfdofs,1:nfdofs])
+  L = cholesky(Symmetric(friesz)).L
+  TraceableRieszProjection(tproj,TData.(Matrix(inv(L)')))
+end
+
+_project(a::TraceableRieszProjection,x) = _project(a.projection,x)
 
 # utils
 
@@ -613,17 +666,18 @@ end
 
 # row-sum lumping, exact on constants
 function assemble_lumped_mass(V::SingleFieldFESpace)
-  d = vec(sum(assemble_mass(V);dims=2))
+  d = vec(sum(assemble_riesz(V,V,style=L2());dims=2))
   @check all(d .> 0) "Row-sum lumping needs positive row sums (they vanish e.g. for P2 simplices)"
   spdiagm(d)
 end
 
-function assemble_mass(U::SingleFieldFESpace,V::SingleFieldFESpace=U)
-  @notimplementedif isa(V,SBMFESpace) "The mass matrix of an SBMFESpace is parametric: use its background space"
-  form = RBSteady.get_l2_form(U,V)
-  contr = form(get_trial_fe_basis(U),get_fe_basis(V))
-  I,J,X = Int[],Int[],Float64[]
-  for (cellvals,cellrows,cellcols) in zip(collect_cell_matrix(U,V,contr)...)
+function assemble_riesz(U::SingleFieldFESpace,V::SingleFieldFESpace=U;style=L2())
+  @notimplementedif isa(V,SBMFESpace) "The riesz matrix of an SBMFESpace is parametric: use its background space"
+  form = RBSteady.get_form(style,U,V)
+  dc = form(get_trial_fe_basis(U),get_fe_basis(V))
+  matdata = collect_cell_matrix(U,V,dc)
+  I,J,W = Int[],Int[],TData[]
+  for (cellvals,cellrows,cellcols) in zip(matdata...)
     cachev = array_cache(cellvals)
     cachei = array_cache(cellrows)
     cachej = array_cache(cellcols)
@@ -634,16 +688,16 @@ function assemble_mass(U::SingleFieldFESpace,V::SingleFieldFESpace=U)
       for (j,col) in enumerate(cols), (i,row) in enumerate(rows)
         push!(I,_to_mf_dof(row,num_free_dofs(V)))
         push!(J,_to_mf_dof(col,num_free_dofs(U)))
-        push!(X,vals[i,j])
+        push!(W,vals[i,j])
       end
     end
   end
-  sparse(I,J,X,num_dofs(V),num_dofs(U))
+  sparse(I,J,W,num_dofs(V),num_dofs(U))
 end
 
-assemble_mass(U::AbstractTrialFESpace,V::SingleFieldFESpace=U) = assemble_mass(get_fe_space(U),V)
-assemble_mass(U::SingleFieldFESpace,V::AbstractTrialFESpace) = assemble_mass(U,get_fe_space(V))
-assemble_mass(U::AbstractTrialFESpace,V::AbstractTrialFESpace) = assemble_mass(get_fe_space(U),get_fe_space(V))
+assemble_riesz(U::AbstractTrialFESpace,V::SingleFieldFESpace=U;kwargs...) = assemble_riesz(get_fe_space(U),V;kwargs...)
+assemble_riesz(U::SingleFieldFESpace,V::AbstractTrialFESpace;kwargs...) = assemble_riesz(U,get_fe_space(V);kwargs...)
+assemble_riesz(U::AbstractTrialFESpace,V::AbstractTrialFESpace;kwargs...) = assemble_riesz(get_fe_space(U),get_fe_space(V);kwargs...)
 
 function assemble_extended_operator(style::AssembleOperator,op::ParamFEOperator)
   assemble_extended_operator(style,get_test(op))

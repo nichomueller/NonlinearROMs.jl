@@ -17,7 +17,7 @@ function test_interpolate(a::LinearProjection,data::AbstractData)
   FEFunction(a.space,Px[1:nf,1])
 end
 
-function test_interpolate(a::L2Projection,data::AbstractData)
+function test_interpolate(a::RieszProjection,data::AbstractData)
   test_interpolate(a.projection,data)
 end
 
@@ -65,7 +65,7 @@ points = EvaluationPoints(test)
   reffe_loss = ReferenceFE(lagrangian,Float64,order)
   test_loss = TestFESpace(simplexify(model),reffe_loss;conformity=:H1,dirichlet_tags=[1,3,7])
 
-  loss_projection = L2Projection(test_loss,points)
+  loss_projection = RieszProjection(test_loss,points)
   loss = ProjectionLoss(test_loss;loss_projection)
 
   graph = build_graph(points;radius=1/N)
@@ -153,7 +153,7 @@ end
   @test get_free_dof_values(uh_coarse_composed) ≈ get_free_dof_values(uh_coarse_direct) atol=1e-5
 end
 
-@testset "L2Projection exactness" begin
+@testset "RieszProjection exactness" begin
   # with one space, the L2 projection of the interpolant is the interpolant itself:
   # a polynomial in the space must be reproduced exactly
   V = TestFESpace(model,ReferenceFE(lagrangian,Float64,2);conformity=:H1)
@@ -161,7 +161,7 @@ end
   poly(x) = x[1]^2 + 2*x[1]*x[2] - x[2]^2 + 1.0
   uh = interpolate_everywhere(poly,V)
   data = dataset(interp(uh,pts))
-  proj = L2Projection(V,pts;lumped=false)
+  proj = RieszProjection(V,pts;lumped=false)
   uh2 = test_interpolate(proj,data)
   @test get_free_dof_values(uh2) ≈ get_free_dof_values(uh) atol=1e-3
 end

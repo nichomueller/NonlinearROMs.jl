@@ -151,7 +151,7 @@ export IndicatorField
 export IndicatorBasis
 export NeuralProjection
 export Projection
-export L2Projection
+export RieszProjection
 export NoProjection
 export LinearProjection
 export EvaluationPointsIds

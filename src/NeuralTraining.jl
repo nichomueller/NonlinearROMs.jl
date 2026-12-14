@@ -98,56 +98,41 @@ function build_model(model::MultiLayerPerceptron,(inputs,outputs))
   build_lux_chain((in_dims,model.hidden_layers...,out_dims),model.activation)
 end
 
-function to_device_loss(loss)
-  loss
+# losses on the device. Values that depend on the sample stay on the host: each batch
+# selects them, and moves them to the device, see `batch_values`
+to_device_loss(loss) = loss
+
+function to_device_loss(loss::ProjectionLoss)
+  ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,to_device(loss.metadata))
 end
 
-function to_device_loss(loss::ProjectionEnergyLoss)
-  meta = loss.metadata
-  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals |> XDEV)
-  ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
-end
-
-# the parametric norm values stay on the host: each batch selects (and moves to the
-# device) the values of its own samples, see `batch_values`
-function to_device_loss(loss::ParamProjectionEnergyLoss)
-  meta = loss.metadata
-  dev_meta = LossCache(meta.rows |> XDEV,meta.cols |> XDEV,meta.vals)
-  ProjectionLoss(loss.loss_projection,loss.neural_loss_projection,dev_meta)
-end
-
-# as above, the matrices and vectors of the residual stay on the host
 function to_device_loss(loss::PhysicsInformedLoss)
-  m = loss.metadata
-  dev_meta = ResidualLossCache(
-    m.projection |> XDEV,
-    m.rows |> XDEV,
-    m.cols |> XDEV,
-    m.jacobian,
-    m.residual,
-    m.riesz |> XDEV,
-    m.scaling |> XDEV,
-    m.ndofs
-  )
-  PhysicsInformedLoss(to_device_loss(loss.loss),dev_meta,loss.λ)
+  @unpack projection,jacobian,normalisation = loss.metadata
+  metadata = ResidualLossCache(to_device(projection),to_device(jacobian),nothing,to_device(normalisation))
+  PhysicsInformedLoss(to_device_loss(loss.loss),metadata,loss.λ)
 end
 
-get_device_batch(loss,(x,y)) = (x |> XDEV,y |> XDEV)
+to_device(a) = a |> XDEV
+to_device(::Nothing) = nothing
 
-function get_device_batch(loss::ParamProjectionEnergyLoss,(x,y,index))
-  (x |> XDEV,y |> XDEV,batch_values(loss,index) |> XDEV)
+function to_device(a::TraceableSparseMatrix)
+  TraceableSparseMatrix(a.rows |> XDEV,a.cols |> XDEV,_to_device_values(a.vals))
 end
 
-function get_device_batch(loss::PhysicsInformedLoss,(x,y,index))
-  (x |> XDEV,y |> XDEV,batch_values(loss,index) |> XDEV)
-end
+to_device(a::TraceableProjection) = TraceableProjection(to_device(a.projection),to_device(a.dirichlet))
+to_device(a::TraceableRieszProjection) = TraceableRieszProjection(to_device(a.projection),to_device(a.riesz))
+
+# raw batch → batch on the device: (x,y), plus the values selected by `batch_values` when
+# the batch carries the indices of its samples
+get_device_batch(loss,batch) = _device_batch(loss,Tuple(batch)...)
 
 function train!(solver::NeuralSolver,train_state,dataloader,stats)
   lr_scheduler = get_scheduler(solver)
-  loss = to_device_loss(set_scaling(get_loss(solver),stats))
+  host_loss = set_normalisation(get_loss(solver),stats)
+  loss = to_device_loss(host_loss)
   logger = get_logger(solver)
-  to_device_batch(batch) = get_device_batch(loss,batch)
-  train_model!(train_state,dataloader,stats,lr_scheduler,step_loss(loss),to_device_batch;logger)
+  to_device_batch(batch) = get_device_batch(host_loss,batch)
+  train_model!(train_state,dataloader,stats,lr_scheduler,loss,to_device_batch;logger)
 end
 
 function train!(solver::RolloutNeuralSolver,train_state,dataloader,stats)
@@ -195,31 +180,17 @@ project_targets(loss,targets) = targets
 project_targets(loss::ProjectionLoss,targets) = project(loss.loss_projection,targets)
 project_targets(loss::PhysicsInformedLoss,targets) = project_targets(loss.loss,targets)
 
+# when the loss stores values for each sample, the sample indices are batched (and
+# shuffled) together with the inputs and the outputs, so that each batch knows which
+# values it needs
 function get_loaded_data(loss,data)
   input,output = data
-  (input=input,output=project_targets(loss,output))
-end
-
-# the sample indices are batched (and shuffled) together with the inputs and the
-# outputs, so that each batch knows which values it needs
-function get_loaded_data(loss::Union{ParamProjectionEnergyLoss,PhysicsInformedLoss},data)
-  ns = num_samples(first(data))
-  check_num_samples(loss,ns)
-  input,output = data
-  (input=input,output=project_targets(loss,output),index=collect(1:ns))
-end
-
-check_num_samples(loss,ns::Int) = nothing
-
-function check_num_samples(loss::ParamProjectionEnergyLoss,ns::Int)
-  np = param_length(loss.metadata.vals)
-  @check np == ns "the parametric norm has $np samples, but the data has $ns"
-end
-
-function check_num_samples(loss::PhysicsInformedLoss,ns::Int)
-  np = size(loss.metadata.residual,2)
-  @check np == ns "the residual has $np samples, but the data has $ns"
-  check_num_samples(loss.loss,ns)
+  ldata = (input=input,output=project_targets(loss,output))
+  nv = num_sample_values(loss)
+  isnothing(nv) && return ldata
+  ns = num_samples(input)
+  @check nv == ns "The loss stores values for $nv samples, but the data has $ns"
+  (ldata...,index=collect(1:ns))
 end
 
 function get_data_loader(
@@ -445,3 +416,13 @@ function _get_inner_dims(s,d,fixed_dims,in_dims,coord_dims=0)
   sel_fixed = _selected_fixed_dims(d,fixed_dims,coord_dims)
   _shape_factor(s) * (sel_fixed + _augment_dims(d)*in_dims) + _edge_dims(s)
 end
+
+
+_to_device_values(vals::AbstractVector) = vals |> XDEV
+_to_device_values(vals::AbstractMatrix) = similar(vals,0,0)
+
+_device_batch(loss,x,y) = (x |> XDEV,y |> XDEV)
+_device_batch(loss,x,y,index) = _with_values(x |> XDEV,y |> XDEV,batch_values(loss,index))
+
+_with_values(x,y,::Nothing) = (x,y)
+_with_values(x,y,w) = (x,y,w |> XDEV)
