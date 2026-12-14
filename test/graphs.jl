@@ -48,13 +48,14 @@ end
     @test num_vertices(g) == length(coords)
     @test num_edges(g) > 0
 
+    @test maximum(get_edge_weights(g)) ≈ 1
     for s in 1:num_vertices(g)
       nbrs = outneighbors(g,s)
       ws = out_weights(g,s)
       @test length(nbrs) == length(ws)
       for (d,w) in zip(nbrs,ws)
-        @test w <= radius + 1e-5  # weights are stored as TData (Float32)
-        @test w ≈ norm(coords[s]-coords[d]) atol=1e-5
+        @test w <= 1 + 1e-5  # weights are stored as TData (Float32)
+        @test w ≈ norm(coords[s]-coords[d])/radius atol=1e-5
       end
     end
 

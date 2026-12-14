@@ -113,10 +113,12 @@ effective_rank(d::NamedTuple) = effective_rank(d.v)
 
 function effective_rank(v::AbstractData)
   a = reshape(v,size(v,1),:)
-  a .-= mean(a;dims=2)
+  a = a .- mean(a;dims=2) # not in place: `a` shares the memory of `v`
   c = a*a'
-  s = sum(abs2,c) # = Σλ²
-  iszero(s) ? 0.0 : tr(c)^2/s
+  t = tr(c) # = Σλ, the total variance
+  # constant channels: after centring only round-off is left
+  t ≤ eps(float(eltype(c)))*sum(abs2,v) && return 0.0
+  t^2/sum(abs2,c) # sum(abs2,c) = Σλ²
 end
 
 """

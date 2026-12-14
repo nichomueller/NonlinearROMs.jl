@@ -1,6 +1,7 @@
 using Test
 using Gridap
 using GridapROMs
+using GridapROMs.ParamDataStructures
 using LinearAlgebra
 using NonlinearROMs
 using Random

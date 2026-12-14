@@ -4,6 +4,7 @@ version = "0.1.0"
 authors = ["Nicholas Mueller <nicho.mueller@gmail.com>"]
 
 [deps]
+Clustering = "aaaa29a8-35af-508c-8bc3-b662a17a0fe5"
 ConcreteStructs = "2569d6c7-a4a2-43d3-a901-331e8e4be471"
 DataStructures = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
 DrWatson = "634d3b9d-ee7a-5ddf-bec9-22491ea816e1"
@@ -34,6 +35,7 @@ UnPack = "3a884ed6-31ef-47d7-9d2a-63182c4928ed"
 GridapROMs = {path = "/home/nicholas/git_repos/GridapROMs.jl"}
 
 [compat]
+Clustering = "0.15.8"
 ConcreteStructs = "0.2.8"
 DataStructures = "0.19.6"
 DrWatson = "2.19.1"

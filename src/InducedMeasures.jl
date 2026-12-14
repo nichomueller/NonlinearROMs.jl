@@ -93,6 +93,15 @@ function InducedMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
   InducedMeasure(message_rule,args...;kwargs...)
 end
 
+function NystromMeasure(rule::MPRule,args...;kwargs...)
+  graph = build_subgraph(args...;kwargs...)
+  InducedMeasure(rule,graph)
+end
+
+function NystromMeasure(args...;message_rule::MPRule=MPRule(),kwargs...)
+  NystromMeasure(message_rule,args...;kwargs...)
+end
+
 get_message_rule(meas::GraphMeasure) = meas.rule
 get_graph(meas::GraphMeasure) = meas.graph
 get_weights(meas::GraphMeasure) = meas.weights

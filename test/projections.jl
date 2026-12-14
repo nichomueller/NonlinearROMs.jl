@@ -223,9 +223,9 @@ end
   Y = MultiFieldFESpace([V,Q])
   X = MultiFieldFESpace([U,P])
 
-  κ(x) = 1 + x[1]*x[2]
+  κinv(x) = 1/(1 + x[1]*x[2]) # inverse permeability
   fsrc(x) = sin(π*x[1])
-  a((u,p),(v,q)) = ∫((1/κ)*(u⋅v) - (∇⋅v)*p + q*(∇⋅u))dΩ
+  a((u,p),(v,q)) = ∫(κinv*(u⋅v) - (∇⋅v)*p + q*(∇⋅u))dΩ
   l((v,q)) = ∫(q*fsrc)dΩ
   uh,ph = solve(AffineFEOperator(a,l,X,Y))
 

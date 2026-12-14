@@ -44,9 +44,9 @@ using NonlinearROMs: TData,NormalisationStyle,num_points,num_vertices,num_edges,
     # row sums. Each edge j → i carries the DoF value at its source j
     Vint = TestFESpace(model,reffe;conformity=:L2)
     pmeas = InducedMeasure(Projection(Vint,points))
-    @test num_vertices(pmeas) == num_dofs(Vint)
+    @test num_vertices(pmeas) == NonlinearROMs.num_dofs(Vint)
 
-    u = rand(TData,1,num_dofs(Vint),K)
+    u = rand(TData,1,NonlinearROMs.num_dofs(Vint),K)
     edge_u = u[:,get_src_ids(pmeas),:]
     p_int = integration(edge_u,pmeas)
     @test size(p_int) == (1,N,K)
@@ -74,7 +74,7 @@ using NonlinearROMs: TData,NormalisationStyle,num_points,num_vertices,num_edges,
 
     # the nodal points list the free DoFs first, then the Dirichlet ones: the point values
     # of an FE function of V are its DoF values
-    @test N == num_dofs(V)
+    @test N == NonlinearROMs.num_dofs(V)
 
     y = rand(TData,1,N,K)
     ŷ = copy(y)
@@ -88,7 +88,7 @@ using NonlinearROMs: TData,NormalisationStyle,num_points,num_vertices,num_edges,
     for (style,norm2) in norms
       loss = ProjectionLoss(V;loss_projection=proj,style)
       yp = project(proj,y)
-      @test size(yp) == (1,num_dofs(V),K)
+      @test size(yp) == (1,NonlinearROMs.num_dofs(V),K)
       @test loss(y,yp) ≈ 0 atol=1e-6
 
       # eᵀXe, averaged over the samples, is the squared norm of the FE error

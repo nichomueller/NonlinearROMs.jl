@@ -123,6 +123,11 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   m = num_dofs(space)
   mf = num_free_dofs(space)
   n = num_points(points)*num_indep_components(_dof_type(celldofs))
+  # a DoF shared by several cells is evaluated by each of them; its row is taken from
+  # the first cell only. With NodalPoints the cells share the columns too, but with
+  # CellPoints (e.g. the face moments of Raviart-Thomas/Nédélec DoFs) every cell has
+  # its own copy of the points, and the rows would otherwise be summed over the cells
+  owner = zeros(Int,m)
   I = Int[]
   J = Int[]
   V = T[]
@@ -130,17 +135,20 @@ function build_projection(space::FESpace,points::EvaluationPoints)
     rows = getindex!(cachei,cellrows,cell)
     cols = getindex!(cachej,cellcols,cell)
     vals = getindex!(cachev,cellvals,cell)
-    nids = (length(rows),length(cols))
-    for ij in CartesianIndices(nids)
-      i,j = Tuple(ij)
-      (cols[j] == 0 || iszero(vals[i,j])) && continue
-      push!(I,_to_mf_dof(rows[i],mf))
-      push!(J,cols[j])
-      push!(V,vals[i,j])
+    for (i,row) in enumerate(rows)
+      dof = _to_mf_dof(row,mf)
+      iszero(owner[dof]) && (owner[dof] = cell)
+      owner[dof] == cell || continue
+      for (j,col) in enumerate(cols)
+        (col == 0 || iszero(vals[i,j])) && continue
+        push!(I,dof)
+        push!(J,col)
+        push!(V,vals[i,j])
+      end
     end
   end
 
-  return sparse(I,J,V,m,n,(a,b)->a) # keep only one contribution
+  return sparse(I,J,V,m,n)
 end
 
 function build_projection(space::FESpaceWithLinearConstraints,points::EvaluationPoints)
@@ -360,11 +368,14 @@ end
 
 function interpolate(a::MulfiFieldLinearProjection,data::AbstractData)
   offsets = _field_comp_offsets(a.space)
+  fv = zero_free_values(a.space)
   interps = map(1:num_fields(a.space)) do field
     ids = offsets[field]:offsets[field+1]-1
-    @views interpolate(a[field],data[ids,:,:])
+    fvfield = MultiField.restrict_to_field(a.space,fv,field)
+    interpfield = @views interpolate(a[field],data[ids,:,:])
+    copyto!(fvfield,get_free_dof_values(interpfield))
+    interpfield
   end
-  fv = mortar(map(get_free_dof_values,interps))
   MultiFieldFEFunction(fv,a.space,interps)
 end
 

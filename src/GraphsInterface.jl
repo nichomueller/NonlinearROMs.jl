@@ -111,12 +111,16 @@ struct NystromSubgraph{D,A<:AbstractGraph{D},B<:AbstractVector{<:Integer}} <: Ab
   vertex_map::B
 end
 
+function NystromSubgraph(indices::AbstractVector,g::AbstractGraph)
+  g′,vmap = induced_subgraph(g,indices)
+  NystromSubgraph(g′,vmap)
+end
+
 function NystromSubgraph(rng::AbstractRNG,g::AbstractGraph;subgraph_size=100)
   n = num_vertices(g)
   i = randperm(rng,n)
   indices = i[1:min(subgraph_size,n)]
-  g′,vmap = induced_subgraph(g,indices)
-  NystromSubgraph(g′,vmap)
+  NystromSubgraph(indices,g)
 end
 
 function NystromSubgraph(g::AbstractGraph;kwargs...)
@@ -169,7 +173,8 @@ end
 Radius graph on `coords`: an edge `i -> j` for every pair with
 `norm(coords[i]-coords[j]) <= radius`, up to a floating-point tolerance,
 including self-loops (distance `0` is always within radius), so every vertex
-has at least one incoming edge.
+has at least one incoming edge. The weight of an edge is its length divided by
+the length of the longest edge, so the weights lie in `[0,1]`.
 
 The tolerance is scaled by the magnitude of the *coordinates*, not of
 `radius` itself: the rounding error in `norm(coord-neighbor)` grows with the
@@ -200,4 +205,21 @@ function build_graph(coords::AbstractVector{<:Point{D,T}};radius=1.0,scale=10) w
   wmax = maximum(W;init=zero(TData))
   wmax > 0 && (W ./= wmax)
   WeightedGraph{D}(I,J,W,length(coords))
+end
+
+function build_subgraph(coords::AbstractVector{<:Point};subgraph_size=100,kwargs...)
+  coordmat = hcat(map(x -> SVector(Tuple(x)),coords)...)
+  k = kmeans(coordmat,subgraph_size)
+  g = build_graph(coords;kwargs...)
+  NystromSubgraph(k,g)
+end
+
+function get_centers(x::AbstractVector{Point{D,T}},n::Int) where {D,T}
+  x′ = hcat(map(x -> SVector(Tuple(x)),x)...)
+  k = kmeans(x′,n)
+  c = zeros(Point{D,T},n)
+  for i in 1:n
+    c[i] = Point{D,T}(Tuple(k.centers[i]))
+  end
+  c
 end

@@ -1,6 +1,7 @@
 using DrWatson
 using Gridap
 using GridapROMs
+using GridapROMs.ParamDataStructures
 using GridapROMs.RBSteady
 using NonlinearROMs
 using Test
@@ -66,7 +67,7 @@ features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
   @test size(data) == (3,NonlinearROMs.num_points(points),1)
   uhμ2 = interpolate(out_projection,data)
   for field in 1:2
-    @test get_free_dof_values(uhμ2[field]) ≈ get_free_dof_values(uhμ[field]) rtol=1e-4
+    @test get_all_data(get_free_dof_values(uhμ2[field])) ≈ get_all_data(get_free_dof_values(uhμ[field])) rtol=1e-4
   end
 end
 

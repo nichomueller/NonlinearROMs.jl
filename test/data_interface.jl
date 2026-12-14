@@ -182,8 +182,8 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     @test size(fetched.coords) == (coord_dims,length(sub_ids),K)
     @test size(fetched.features) == (feat_dims,length(sub_ids),K)
 
-    # Default trivial-table concatenation along channels
-    cat_ab = cat_channels((coords,features))
+    # the fixed input is the concatenation of coordinates and features along the channels
+    cat_ab = merge_data(DataFormatter(),(coords=coords,features=features))
     @test size(cat_ab) == (fixed_dims,N,K)
     @test cat_ab ≈ fixed_data
 
@@ -241,7 +241,7 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     points = EvaluationPoints(V)
     @test points isa NodalPoints
     N = NonlinearROMs.num_points(points)
-    @test N == num_dofs(V) # free and Dirichlet nodes
+    @test N == NonlinearROMs.num_dofs(V) # free and Dirichlet nodes
 
     @test size(NonlinearROMs.dataset(points;K=4)) == (2,N,4)
     @test size(discretise(FeatureBundle((aμ(μ),fμ(μ))),points)) == (2,N,4)

@@ -148,10 +148,11 @@ function discretise(a::RolloutData,x::EvaluationPoints)
   TwoStageBuckets(data1,data2,num_clusters(a))
 end
 
+# one dataset per time step: iterating a TransientParamFESolution yields the solution at
+# each time step, for every parameter
 function discretise(a::TransientParamFESolution,x::EvaluationPoints)
-  map(a) do (t,ah)
-    discretise(ah,x)
-  end
+  data = map(ah -> discretise(ah,x),a)
+  map(identity,data) # narrows the element type, for the dispatch of `split_stages`
 end
 
 interp(a,x::EvaluationPoints) = @abstractmethod
