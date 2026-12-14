@@ -212,7 +212,7 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     @test size(m_full) == (fixed_dims + latent_dims,N,K)
   end
 
-  @testset "InputSpace, OutputSpace & FEFunction Reconstruction" begin
+  @testset "discretise, Projection & FEFunction reconstruction" begin
     pdomain = (1.0,5.0)
     pspace = ParamSpace(pdomain)
     model = CartesianDiscreteModel((0,1,0,1),(4,4))
@@ -223,7 +223,7 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     aμ(μ) = parameterise(a,μ)
     f(μ) = x -> 2.0 * sin(π * x[1]) * sin(π * x[2])
     fμ(μ) = parameterise(f,μ)
-    g(μ) = x -> 0.0
+    g(μ) = x -> μ[1] * x[1] * x[2]
     gμ(μ) = parameterise(g,μ)
 
     stiffness(μ,u,v) = ∫(aμ(μ) * ∇(v) ⋅ ∇(u))dΩ
@@ -238,26 +238,28 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     μ = realisation(pspace;nparams=4)
     uh = solve(fesolver,feop,μ)
 
-    fb = FeatureBundle((aμ(μ),fμ(μ)))
-    in_space = InputSpace(V,fb)
-    out_space = OutputSpace(uh)
+    points = EvaluationPoints(V)
+    @test points isa NodalPoints
+    N = NonlinearROMs.num_points(points)
+    @test N == num_dofs(V) # free and Dirichlet nodes
 
-    N = length(get_coords(V))
+    @test size(NonlinearROMs.dataset(points;K=4)) == (2,N,4)
+    @test size(discretise(FeatureBundle((aμ(μ),fμ(μ))),points)) == (2,N,4)
+    data = discretise(uh,points)
+    @test size(data) == (1,N,4)
+    @test eltype(data) == TData
 
-    @test size(get_coords(in_space)) == (2,N,4)
-    @test size(get_features(in_space)) == (2,N,4)
-    @test size(out_space.values) == (1,N,4)
-
-    uh_reconstructed = to_element(out_space,out_space.values)
-    @test get_all_data(get_free_dof_values(uh_reconstructed)) ≈ get_all_data(get_free_dof_values(uh)) atol=1e-5
+    # nodal interpolation onto U(μ): the free values come from the data, the Dirichlet
+    # values from U(μ)
+    uh_rec = interpolate(Projection(U(μ),points),data)
+    @test get_all_data(get_free_dof_values(uh_rec)) ≈ get_all_data(get_free_dof_values(uh)) rtol=1e-5
   end
 
-  @testset "MultipleSpaces (Multi-Field & Multi-PDE)" begin
+  @testset "Multi-field discretise & Projection (Taylor-Hood Q2/Q1)" begin
     pdomain = (1.0,4.0)
     pspace = ParamSpace(pdomain)
     fesolver = LinearFESolver(LUSolver())
 
-    # 1. Multi-field (Taylor-Hood Q2/Q1)
     model = CartesianDiscreteModel((0,1,0,1),(4,4))
     Ω = Triangulation(model)
     dΩ = Measure(Ω,4)
@@ -283,44 +285,16 @@ using NonlinearROMs: fetch_data,fetch_stats,merge_data,num_coords,num_samples
     μ_mf = realisation(pspace;nparams=3)
     uh_mf = solve(fesolver,feop_mf,μ_mf)
 
-    in_mf = InputSpace(V_mf,FeatureBundle((a_mfμ(μ_mf),)))
-    out_mf = OutputSpace(uh_mf)
-    @test in_mf isa MultipleSpaces
-    @test out_mf isa MultipleSpaces
-    @test size(out_mf.gspace.values) == (3,length(get_coords(V_mf)),3)
+    # the nodes of a scalar Q2 space carry the DoFs of both fields
+    points = EvaluationPoints(TestFESpace(Ω,ReferenceFE(lagrangian,Float64,2);conformity=:H1))
+    N = NonlinearROMs.num_points(points)
+    data = discretise(uh_mf,points)
+    @test size(data) == (3,N,3) # (u₁,u₂,p)
 
-    uh_mf_rec = to_element(out_mf,out_mf.gspace.values)
-    @test get_all_data(get_free_dof_values(uh_mf_rec)) ≈ get_all_data(get_free_dof_values(uh_mf)) atol=1e-5
-
-    # 2. Multi-PDE (different meshes stacked along sample axis)
-    reffe_s = ReferenceFE(lagrangian,Float64,1)
-    g_s(μ) = x -> 0.0
-    g_sμ(μ) = parameterise(g_s,μ)
-
-    function solve_poisson_mesh(n,np,start)
-      m = CartesianDiscreteModel((0,1,0,1),(n,n))
-      t = Triangulation(m)
-      dm = Measure(t,2)
-      V = TestFESpace(t,reffe_s;conformity=:H1,dirichlet_tags="boundary")
-      U = ParamTrialFESpace(V,g_sμ)
-      op = LinearParamFEOperator((μ,v) -> ∫(a_mfμ(μ)*v)dm,(μ,u,v) -> ∫(∇(v)⋅∇(u))dm,pspace,U,V)
-      μ = realisation(pspace;nparams=np,start=start)
-      uh = solve(fesolver,op,μ)
-      return InputSpace(V,FeatureBundle((a_mfμ(μ),))),uh
+    uh_mf_rec = interpolate(Projection(U_mf(μ_mf),points),data)
+    for field in 1:2
+      @test get_all_data(get_free_dof_values(uh_mf_rec[field])) ≈ get_all_data(get_free_dof_values(uh_mf[field])) rtol=1e-4
     end
-
-    in1,uh1 = solve_poisson_mesh(3,2,1)
-    in2,uh2 = solve_poisson_mesh(4,3,3)
-    in_mpde = InputSpace(in1,in2)
-    out_mpde = OutputSpace(uh1,uh2)
-
-    @test in_mpde isa MultipleSpaces
-    @test out_mpde isa MultipleSpaces
-    @test size(out_mpde.gspace.values) == (1,num_coords(out_mpde),5)
-
-    uh1_rec,uh2_rec = to_element(out_mpde,out_mpde.gspace.values)
-    @test get_all_data(get_free_dof_values(uh1_rec)) ≈ get_all_data(get_free_dof_values(uh1)) atol=1e-5
-    @test get_all_data(get_free_dof_values(uh2_rec)) ≈ get_all_data(get_free_dof_values(uh2)) atol=1e-5
   end
 
 end

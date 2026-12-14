@@ -5,17 +5,21 @@ Neural-operator surrogates for parameterised PDEs, built on
 [`Gridap.jl`](https://github.com/gridap/Gridap.jl) and
 [`GridapROMs.jl`](https://github.com/gridap/GridapROMs.jl).
 
-- **Data** — [`InputSpace`](@ref)/[`OutputSpace`](@ref) evaluate coordinates, a
-  [`FeatureBundle`](@ref) of parameterised coefficients and FE solutions as
-  `(D,N,K)` arrays; [`to_element`](@ref) maps predictions back to `FEFunction`s.
+- **Data** — [`EvaluationPoints`](@ref) (FE nodes, cell points or quadrature
+  points) on which [`discretise`](@ref) samples a [`FeatureBundle`](@ref) of
+  parameterised coefficients and FE solutions as `(D,N,K)` arrays;
+  [`Projection`](@ref)s/[`RieszProjection`](@ref)s map point values to DoFs, and
+  [`interpolate`](@ref) maps predictions back to `FEFunction`s.
 
 - **Models** — [`KernelNeuralModel`](@ref): kernel neural operators, with the
-  integral kernel discretised on a radius graph ([`GraphMeasure`](@ref)) or
-  spectral ([`FourierStyle`](@ref)).
+  integral kernel discretised by an [`InducedMeasure`](@ref), either on a radius
+  graph ([`build_graph`](@ref)) or through an FE space (a [`Projection`](@ref)),
+  or spectral ([`FourierStyle`](@ref)).
 
 - **Training** — [`NeuralSolver`](@ref)/[`neural_operator`](@ref) train through
   a Lux/Reactant/Enzyme pipeline, with configurable normalisation and
-  [`ProjectionLoss`](@ref)es in the norms of the FE space;
+  [`ProjectionLoss`](@ref)es in the norms of the FE space and, for linear
+  problems, a [`PhysicsInformedLoss`](@ref) on the FE residual;
   [`RolloutNeuralSolver`](@ref) trains autoregressive operators for transient
   problems ([`RolloutData`](@ref)).
 """

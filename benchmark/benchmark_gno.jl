@@ -1,7 +1,6 @@
 using BenchmarkTools
 using Random
 using LinearAlgebra
-using Graphs
 using Lux
 using Gridap
 using Gridap.FESpaces
@@ -11,7 +10,7 @@ using GridapSolvers
 using GridapSolvers.LinearSolvers
 using NonlinearROMs
 
-using NonlinearROMs: TData,ZScore,integration,_kv,build_model
+using NonlinearROMs: TData,ZScore,integration,_kv,build_model,num_points,num_edges,project
 
 println("==========================================================")
 println("   NonlinearROMs.jl - Kernel Operator Benchmarks")
@@ -38,13 +37,11 @@ V = TestFESpace(
 )
 
 mesh_size = 1 / 50
-gspace = GraphInducedSpace(V;radius=2.0 * mesh_size)
-fspace = FunctionSpace(V)
-meas = InducedMeasure(gspace;message_rule=PlainMP())
-g = get_graph(gspace)
+points = EvaluationPoints(V)
+meas = InducedMeasure(build_graph(points;radius=2.0 * mesh_size);message_rule=PlainMP())
 
-N = length(get_coords(gspace))
-E = ne(g)
+N = num_points(points)
+E = num_edges(meas)
 
 K = 10       # Number of training samples
 D_in = 6     # 2 spatial coordinates + 4 PDE features
@@ -83,9 +80,11 @@ println("\n4b. Kernel-state product _kv (Channel-Wise $D_hid per edge):")
 b_kv_cw = @benchmark _kv($edge_msgs,$edge_msgs)
 display(b_kv_cw)
 
-println("\n4c. ProjectionLoss(H1(), fspace) evaluation (N=$N, K=$K):")
-h1_loss_bench = ProjectionLoss(H1(),fspace)
-b_eloss = @benchmark $h1_loss_bench($pred_dummy,$dummy_out)
+println("\n4c. H1 ProjectionLoss evaluation (N=$N, K=$K):")
+proj = Projection(V,points)
+h1_loss_bench = ProjectionLoss(V;loss_projection=proj,style=H1())
+proj_out = project(proj,dummy_out)
+b_eloss = @benchmark $h1_loss_bench($pred_dummy,$proj_out)
 display(b_eloss)
 
 # ==========================================================
@@ -207,20 +206,17 @@ uh_tr = solve(fesolver_d,feop_d,μ_tr)
 μ_te = realisation(pspace_d;nparams=10,start=31)
 uh_te = solve(fesolver_d,feop_d,μ_te)
 
-x_d = get_coords(V_d)
+points_d = EvaluationPoints(V_d)
+x_d = NonlinearROMs.get_points(points_d)
 feats_d(μ) = FeatureBundle((parameterise(a_d,μ),parameterise(f_d,μ),parameterise(g_d,μ),parameterise(h_d,μ)))
-in_tr = InputSpace(x_d,feats_d(μ_tr))
-out_tr = OutputSpace(uh_tr)
-u_tr_true = out_tr.values
-in_te = InputSpace(x_d,feats_d(μ_te))
-u_te_true = OutputSpace(uh_te).values
+u_tr_true = discretise(uh_tr,points_d)
+u_te_true = discretise(uh_te,points_d)
 
 h_d_size = 1 / 25
 bnd_mask = [min(p[1],1.0 - p[1],p[2],1.0 - p[2]) <= 1.5 * h_d_size for p in x_d]
 int_mask = .!bnd_mask
 
-fspace_d = FunctionSpace(V_d)
-h1_loss_d = ProjectionLoss(H1(),fspace_d)
+h1_loss_d = ProjectionLoss(V_d;loss_projection=Projection(V_d,points_d),style=H1())
 
 # Tuple fields: (label, radius, rule, hidden_layers, epochs, lr_max, loss_fn, weight_decay)
 configs_d = [
@@ -235,23 +231,22 @@ configs_d = [
 
 rows_d = String[]
 for (label,rad,rule,hlayers,ep,lr,lfn,wd) in configs_d
-  gs = GraphInducedSpace(V_d;radius=rad)
-  meas_cfg = InducedMeasure(gs;message_rule=rule)
+  meas_cfg = InducedMeasure(build_graph(points_d;radius=rad);message_rule=rule)
   gm = KernelNeuralModel(IntegralStyle(meas_cfg);hidden_layers=hlayers,activation=tanh)
   sched = CosineAnnealing(ep;lr_max=lr)
   slv = NeuralSolver(gm;epochs=ep,lr_scheduler=sched,loss=lfn,weight_decay=wd,verbose=true,print_every=ep + 1)
   lg = NonlinearROMs.get_logger(slv)
-  op_cfg = neural_operator(slv,in_tr,out_tr)
+  op_cfg = neural_operator(slv,feats_d(μ_tr),uh_tr,points_d)
   t_end = time()
   t_comp = round(lg.t_start_fast - lg.t_start,digits=2)
   t_trn = round(t_end - lg.t_start_fast,digits=2)
-  pred_tr = solve(slv,op_cfg,in_tr)
-  pred_te = solve(slv,op_cfg,in_te)
+  pred_tr = solve(slv,op_cfg,feats_d(μ_tr),points_d)
+  pred_te = solve(slv,op_cfg,feats_d(μ_te),points_d)
   tr_l2 = round(norm(pred_tr - u_tr_true) / norm(u_tr_true),digits=5)
   te_l2 = round(norm(pred_te - u_te_true) / norm(u_te_true),digits=5)
   in_l2 = round(norm(pred_te[:,int_mask,:] - u_te_true[:,int_mask,:]) / norm(u_te_true[:,int_mask,:]),digits=5)
   bn_l2 = round(norm(pred_te[:,bnd_mask,:] - u_te_true[:,bnd_mask,:]) / norm(u_te_true[:,bnd_mask,:]),digits=5)
-  row = "$(rpad(label,30)) | E=$(lpad(ne(get_graph(gs)),6)) | comp=$(lpad(t_comp,6))s | trn=$(lpad(t_trn,6))s | trL2=$(lpad(tr_l2,7)) | teL2=$(lpad(te_l2,7)) | intL2=$(lpad(in_l2,7)) | bndL2=$(lpad(bn_l2,7))"
+  row = "$(rpad(label,30)) | E=$(lpad(num_edges(meas_cfg),6)) | comp=$(lpad(t_comp,6))s | trn=$(lpad(t_trn,6))s | trL2=$(lpad(tr_l2,7)) | teL2=$(lpad(te_l2,7)) | intL2=$(lpad(in_l2,7)) | bndL2=$(lpad(bn_l2,7))"
   push!(rows_d,row)
 end
 
@@ -294,13 +289,10 @@ uh_nl_tr = solve(fesolver_d,feop_nl,μ_nl_tr)
 μ_nl_te = realisation(pspace_nl;nparams=10,sampling=:halton,start=41)
 uh_nl_te = solve(fesolver_d,feop_nl,μ_nl_te)
 
-x_nl = get_coords(V_nl)
+points_nl = EvaluationPoints(V_nl)
 feats_nl(μ) = FeatureBundle((parameterise(f_nl,μ),))
-in_nl_tr = InputSpace(x_nl,feats_nl(μ_nl_tr))
-out_nl_tr = OutputSpace(uh_nl_tr)
-u_nl_tr_true = out_nl_tr.values
-in_nl_te = InputSpace(x_nl,feats_nl(μ_nl_te))
-u_nl_te_true = OutputSpace(uh_nl_te).values
+u_nl_tr_true = discretise(uh_nl_tr,points_nl)
+u_nl_te_true = discretise(uh_nl_te,points_nl)
 
 h_nl = 1 / 15
 configs_nl = [
@@ -311,21 +303,20 @@ configs_nl = [
 
 rows_nl = String[]
 for (label,rad,rule,hlayers,fmt,ep,lr) in configs_nl
-  gs = GraphInducedSpace(V_nl;radius=rad)
-  meas_cfg = InducedMeasure(gs;message_rule=rule)
+  meas_cfg = InducedMeasure(build_graph(points_nl;radius=rad);message_rule=rule)
   gm = KernelNeuralModel(IntegralStyle(meas_cfg);hidden_layers=hlayers,activation=tanh,formatter=fmt)
   sched = CosineAnnealing(ep;lr_max=lr)
   slv = NeuralSolver(gm;epochs=ep,lr_scheduler=sched,verbose=true,print_every=ep + 1)
   lg = NonlinearROMs.get_logger(slv)
-  op_cfg = neural_operator(slv,in_nl_tr,out_nl_tr)
+  op_cfg = neural_operator(slv,feats_nl(μ_nl_tr),uh_nl_tr,points_nl)
   t_end = time()
   t_comp = round(lg.t_start_fast - lg.t_start,digits=2)
   t_trn = round(t_end - lg.t_start_fast,digits=2)
-  pred_tr = solve(slv,op_cfg,in_nl_tr)
-  pred_te = solve(slv,op_cfg,in_nl_te)
+  pred_tr = solve(slv,op_cfg,feats_nl(μ_nl_tr),points_nl)
+  pred_te = solve(slv,op_cfg,feats_nl(μ_nl_te),points_nl)
   tr_l2 = round(norm(pred_tr - u_nl_tr_true) / norm(u_nl_tr_true),digits=5)
   te_l2 = round(norm(pred_te - u_nl_te_true) / norm(u_nl_te_true),digits=5)
-  row = "$(rpad(label,30)) | E=$(lpad(ne(get_graph(gs)),6)) | comp=$(lpad(t_comp,6))s | trn=$(lpad(t_trn,6))s | trL2=$(lpad(tr_l2,7)) | teL2=$(lpad(te_l2,7))"
+  row = "$(rpad(label,30)) | E=$(lpad(num_edges(meas_cfg),6)) | comp=$(lpad(t_comp,6))s | trn=$(lpad(t_trn,6))s | trL2=$(lpad(tr_l2,7)) | teL2=$(lpad(te_l2,7))"
   push!(rows_nl,row)
 end
 

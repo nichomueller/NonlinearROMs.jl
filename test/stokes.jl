@@ -51,37 +51,50 @@ uhμ_train = solve(fesolver,feop,μ_train)
 μ = realisation(pspace;nparams=1)
 uhμ = solve(fesolver,feop,μ)
 
-points = EvaluationPoints(test_p)
-loss_projection = Projection(test_p,points)
-loss = ProjectionLoss(test_p;loss_projection)
+dir = datadir("stokes")
+
+# the network predicts (u₁,u₂,p) at every point, so the points must carry the DoFs of
+# both fields: the nodes of a scalar Q2 space, which contain the Q1 pressure nodes. A
+# vector-valued space would list every node once per component
+points = EvaluationPoints(TestFESpace(Ω,ReferenceFE(lagrangian,Float64,order);conformity=:H1))
 out_projection = Projection(trial(μ),points)
 
 features(μ) = FeatureBundle((aμ(μ),gμ(μ)))
 
-@testset "Poisson: GNO (radius graph)" begin
+@testset "Stokes: discretisation and projection of the snapshots" begin
+  data = discretise(uhμ,points)
+  @test size(data) == (3,NonlinearROMs.num_points(points),1)
+  uhμ2 = interpolate(out_projection,data)
+  for field in 1:2
+    @test get_free_dof_values(uhμ2[field]) ≈ get_free_dof_values(uhμ[field]) rtol=1e-4
+  end
+end
+
+# multi-field projection losses are not available: the losses are the default ℓ² ones
+@testset "Stokes: GNO (radius graph)" begin
   graph = build_graph(points;radius=1/N)
   meas2 = InducedMeasure(graph)
   model2 = KernelNeuralModel(meas2;hidden_layers=(16,16),activation=tanh)
-  solver2 = NeuralSolver(model2;epochs=200,loss,print_every=50)
+  solver2 = NeuralSolver(model2;epochs=200,print_every=50)
   op2 = neural_operator(solver2,features(μ_train),uhμ_train,points)
   pred2 = solve(solver2,op2,features(μ),points)
 
-  @test size(pred2) == (1,NonlinearROMs.num_points(points),1)
+  @test size(pred2) == (3,NonlinearROMs.num_points(points),1)
   @test all(isfinite,pred2)
 
-  pred2_uhμ = interpolate(out_projection(μ),pred2)
+  pred2_uhμ = interpolate(out_projection,pred2)
   visualise(dir,uhμ,pred2_uhμ;variable_name="uh_gno")
 end
 
-@testset "Poisson: FNO (spectral kernel)" begin
+@testset "Stokes: FNO (spectral kernel)" begin
   model3 = KernelNeuralModel(FourierStyle(truncation=12);hidden_layers=(16,16),activation=tanh)
-  solver3 = NeuralSolver(model3;epochs=200,loss,print_every=50)
+  solver3 = NeuralSolver(model3;epochs=200,print_every=50)
   op3 = neural_operator(solver3,features(μ_train),uhμ_train,points)
   pred3 = solve(solver3,op3,features(μ),points)
 
-  @test size(pred3) == (1,NonlinearROMs.num_points(points),1)
+  @test size(pred3) == (3,NonlinearROMs.num_points(points),1)
   @test all(isfinite,pred3)
 
-  pred3_uhμ = interpolate(out_projection(μ),pred3)
+  pred3_uhμ = interpolate(out_projection,pred3)
   visualise(dir,uhμ,pred3_uhμ;variable_name="uh_fno")
 end

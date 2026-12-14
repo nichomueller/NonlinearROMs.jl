@@ -165,3 +165,106 @@ end
   uh2 = test_interpolate(proj,data)
   @test get_free_dof_values(uh2) ≈ get_free_dof_values(uh) atol=1e-3
 end
+
+# moment-based (Raviart-Thomas, Nédélec) spaces: the DoFs are moments on faces/edges and
+# cells, the evaluation points are the moment quadrature nodes (CellPoints), and the
+# projection is the moment evaluation itself. Since the moments of a function only depend
+# on its values at those nodes, sampling a function and projecting must give exactly the
+# DoFs Gridap computes when interpolating the same function
+function moment_roundtrip(V,f)
+  pts = EvaluationPoints(V)
+  proj = Projection(V,pts)
+  fh = interpolate(f,V)
+  fh2 = test_interpolate(proj,dataset(interp(f,pts)))
+  fh,fh2,pts
+end
+
+@testset "Moment-based spaces: $name, order $k, $(cells)" for (name,reffe_type,conformity) in (
+    ("Raviart-Thomas",raviart_thomas,:HDiv),("Nédélec",nedelec,:HCurl)
+  ),
+  k in (0,1),
+  cells in (:quads,:simplices)
+
+  model_m = CartesianDiscreteModel((0,1,0,1),(4,4))
+  cells == :simplices && (model_m = simplexify(model_m))
+  V = TestFESpace(model_m,ReferenceFE(reffe_type,Float64,k);conformity)
+
+  f(x) = VectorValue(sin(π*x[1])*x[2]^2 + 1,cos(x[1]*x[2]) - x[1])
+  fh,fh2,pts = moment_roundtrip(V,f)
+
+  @test pts isa NonlinearROMs.CellPoints
+  @test get_free_dof_values(fh2) ≈ get_free_dof_values(fh) rtol=1e-5
+
+  # an arbitrary FE function of V is reproduced as well: its normal (RT) or tangential
+  # (Nédélec) traces are single-valued, so the two cells sharing a face/edge give the
+  # same moment
+  vh = FEFunction(V,rand(num_free_dofs(V)))
+  vh2 = test_interpolate(Projection(V,pts),dataset(interp(vh,pts)))
+  @test get_free_dof_values(vh2) ≈ get_free_dof_values(vh) rtol=1e-4
+end
+
+@testset "Raviart-Thomas with Dirichlet DoFs" begin
+  # the free DoFs come first in the projection, the Dirichlet ones after them
+  V = TestFESpace(model,ReferenceFE(raviart_thomas,Float64,1);conformity=:HDiv,dirichlet_tags=[5,6])
+  f(x) = VectorValue(x[1]*x[2],1 - x[1]^2)
+  fh,fh2,pts = moment_roundtrip(V,f)
+  @test get_free_dof_values(fh2) ≈ get_free_dof_values(fh) rtol=1e-5
+
+  P = NonlinearROMs.get_projection(Projection(V,pts))
+  dv = interpolate_dirichlet(f,V) |> get_dirichlet_dof_values
+  @test (P*vec(dataset(interp(f,pts))))[num_free_dofs(V)+1:end] ≈ dv rtol=1e-5
+end
+
+@testset "Darcy (RT0 × Q0): field-wise round trip of the solution" begin
+  V = TestFESpace(model,ReferenceFE(raviart_thomas,Float64,0);conformity=:HDiv,dirichlet_tags=[5,6])
+  Q = TestFESpace(model,ReferenceFE(lagrangian,Float64,0);conformity=:L2)
+  U = TrialFESpace(V,VectorValue(0.0,0.0))
+  P = TrialFESpace(Q)
+  Y = MultiFieldFESpace([V,Q])
+  X = MultiFieldFESpace([U,P])
+
+  κ(x) = 1 + x[1]*x[2]
+  fsrc(x) = sin(π*x[1])
+  a((u,p),(v,q)) = ∫((1/κ)*(u⋅v) - (∇⋅v)*p + q*(∇⋅u))dΩ
+  l((v,q)) = ∫(q*fsrc)dΩ
+  uh,ph = solve(AffineFEOperator(a,l,X,Y))
+
+  pts_u = EvaluationPoints(U)
+  pts_p = EvaluationPoints(P)
+  @test pts_u isa NonlinearROMs.CellPoints
+  @test pts_p isa NonlinearROMs.CellPoints
+  @test NonlinearROMs.num_points(pts_p) == num_cells(model)
+
+  uh2 = test_interpolate(Projection(U,pts_u),discretise(uh,pts_u))
+  ph2 = test_interpolate(Projection(P,pts_p),discretise(ph,pts_p))
+  @test get_free_dof_values(uh2) ≈ get_free_dof_values(uh) rtol=1e-4
+  @test get_free_dof_values(ph2) ≈ get_free_dof_values(ph) rtol=1e-4
+
+  # the reconstructed flux is still (discretely) mass-conserving
+  @test sqrt(sum(∫((∇⋅uh2 - fsrc)*(∇⋅uh2 - fsrc))dΩ)) ≈ sqrt(sum(∫((∇⋅uh - fsrc)*(∇⋅uh - fsrc))dΩ)) rtol=1e-3
+end
+
+@testset "RieszProjection ∘ Projection in the $(style) norm" for style in (L2(),H1())
+  # Riesz projection onto Va (P1) of the interpolant in Vb (P2), on the same mesh, must
+  # solve (uₐ,v)_X = (u_b,v)_X ∀v ∈ Va with X the norm of the projection
+  # the coupling matrix needs both spaces on the same triangulation object
+  Va = TestFESpace(Ω,ReferenceFE(lagrangian,Float64,1);conformity=:H1)
+  Vb = TestFESpace(Ω,ReferenceFE(lagrangian,Float64,2);conformity=:H1)
+  pts_b = EvaluationPoints(Vb)
+  ab = RieszProjection(Va,EvaluationPoints(Va);style) ∘ Projection(Vb,pts_b)
+
+  poly(x) = x[1]^2 - 2*x[1]*x[2] + 3*x[2]
+  ub = interpolate_everywhere(poly,Vb)
+  uh2 = test_interpolate(ab,dataset(interp(ub,pts_b)))
+
+  dΩb = Measure(Ω,4)
+  form = style isa H1 ? ((u,v) -> ∫(u*v + ∇(u)⋅∇(v))dΩb) : ((u,v) -> ∫(u*v)dΩb)
+  ua = solve(AffineFEOperator(form,v -> form(ub,v),TrialFESpace(Va),Va))
+  @test get_free_dof_values(uh2) ≈ get_free_dof_values(ua) rtol=1e-4
+
+  # a function already in Va is left untouched
+  lin(x) = 2*x[1] - x[2] + 1
+  ulin = interpolate_everywhere(lin,Vb)
+  ulin2 = test_interpolate(ab,dataset(interp(ulin,pts_b)))
+  @test get_free_dof_values(ulin2) ≈ get_free_dof_values(interpolate_everywhere(lin,Va)) rtol=1e-4
+end

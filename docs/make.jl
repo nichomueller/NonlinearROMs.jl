@@ -34,17 +34,6 @@ Literate.markdown(
   codefence="```julia" => "```",
 )
 
-# `moving_poisson.jl` is a documented work-in-progress (see the warning at the
-# top of the generated page): its code does not run yet, so its blocks are
-# rendered as plain (non-executed) Julia code rather than `@example` blocks.
-Literate.markdown(
-  joinpath(@__DIR__,"literate","moving_poisson.jl"),
-  joinpath(@__DIR__,"src");
-  name="moving_poisson",
-  documenter=true,
-  codefence="```julia" => "```",
-)
-
 makedocs(;
   modules=[NonlinearROMs],
   format=Documenter.HTML(size_threshold=nothing),
@@ -58,7 +47,6 @@ makedocs(;
       "Stokes flow" => "stokes.md",
       "Heat equation (rollout)" => "heat_equation.md",
       "Learning a Green function" => "green.md",
-      "Moving Poisson (WIP)" => "moving_poisson.md",
     ],
     "Results" => [
       "Preliminary results: Poisson equation" => "poisson_results.md",

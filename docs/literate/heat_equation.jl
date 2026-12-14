@@ -3,7 +3,7 @@
 # This tutorial extends the
 # [Poisson tutorial](@ref "Tutorial: a Neural Operator surrogate for a parametric Poisson problem")
 # to a **transient** problem, and assumes you have read it: parameter spaces,
-# `ParamFunction`s, `InputSpace`/`OutputSpace`, `KernelNeuralModel` and
+# `ParamFunction`s, `EvaluationPoints`/`discretise`, `KernelNeuralModel` and
 # `ProjectionLoss` are used exactly as there. What is new here is time. Instead of
 # learning ``\mu\mapsto u_h(\mu)`` at once, the network learns how to advance
 # the solution in time, and is then rolled out autoregressively from the initial
@@ -18,7 +18,6 @@
 # ```
 # with ``u(0) = 0``, discretised in time by the ``\theta``-method.
 
-using DrWatson
 using Gridap
 using GridapROMs
 using GridapROMs.ParamDataStructures
@@ -86,9 +85,6 @@ feop = TransientLinearParamFEOperator(rhs,(stiffness,mass),ptspace,trial,test)
 # steps ``t_1,\ldots,t_{N_t}``, each holding the solutions of every parameter.
 # One set of parameters is used for training and another for testing.
 
-dir = datadir("heat_equation")
-mkpath(dir)
-
 μt_train = realisation(ptspace;nparams=50)
 μ_train = get_params(μt_train)
 uhμ_train = solve(fesolver,feop,μt_train,uh0μ)
@@ -112,20 +108,19 @@ uhμ = solve(fesolver,feop,μt,uh0μ)
 # time integrator. A larger `step` makes ``N`` predict several time steps at
 # once, i.e. temporal bundling.
 #
-# Evaluated in an [`InputSpace`](@ref) or [`OutputSpace`](@ref), a
+# Discretised on [`EvaluationPoints`](@ref) (see [`discretise`](@ref)), a
 # `RolloutData` becomes [`TwoStageBuckets`](@ref): one `(D,N,K)` array per
 # stage, with the time slots of a stage stacked along the channels and the
 # samples ordered cluster by cluster (``K = n_c\,n_p``).
 
-x = get_coords(test)
+points = EvaluationPoints(test)
 times = collect(dt:dt:tf)
 
 features(μ) = RolloutData(
   FeatureBundle((aμt(μ,times),fμt(μ,times),gμt(μ,times),hμt(μ,times))),
   times,2
 )
-input_space(μ) = InputSpace(x,features(μ))
-output_space = OutputSpace(RolloutData(uhμ_train,times,2))
+output(uhμt) = RolloutData(uhμt,times,2)
 
 # ## 4. Training: one-step and pushforward losses
 #
@@ -151,10 +146,11 @@ output_space = OutputSpace(RolloutData(uhμ_train,times,2))
 # The network sees the previous state as extra input channels: its input
 # dimension is that of the features plus that of the state.
 
-fspace = FunctionSpace(test)
-fmodel = KernelNeuralModel(fspace;hidden_layers=(16,16),activation=tanh)
-solver = RolloutNeuralSolver(fmodel;epochs=200,loss=ProjectionLoss(H1(),fspace),print_every=50)
-op = neural_operator(solver,input_space(μ_train),output_space)
+loss = ProjectionLoss(test;loss_projection=RieszProjection(test,points))
+graph = build_graph(points;radius=1/5)
+gmodel = KernelNeuralModel(InducedMeasure(graph);hidden_layers=(16,16),activation=tanh)
+solver = RolloutNeuralSolver(gmodel;epochs=200,loss,print_every=50)
+op = neural_operator(solver,features(μ_train),output(uhμ_train),points)
 
 # ## 5. Rollout from the initial condition
 #
@@ -164,10 +160,9 @@ op = neural_operator(solver,input_space(μ_train),output_space)
 # \hat y^0_2 = u_0, \qquad \hat y^c_1 = N([x;F^c_1;\hat y^{c-1}_2]), \qquad
 # \hat y^c_2 = N([x;F^c_2;\hat y^c_1]).
 # ```
-# `solve(solver,op,input_space,initial_output_space)` does exactly this (see
-# [`rollout`](@ref)), with the initial state evaluated in an `OutputSpace`.
-# The prediction is a `TwoStageBuckets`, which [`to_element`](@ref) turns back
-# into a `ParamFEFunction` over every (parameter, time) pair.
+# `solve(solver,op,input,initial_output,points)` does exactly this (see
+# [`rollout`](@ref)), with the initial state discretised on the points. The
+# prediction is a `TwoStageBuckets`, in physical units.
 #
 # !!! note
 #     The rollout times start at ``t_1``, so the transition
@@ -175,10 +170,9 @@ op = neural_operator(solver,input_space(μ_train),output_space)
 #     an extrapolation. With `step > 2`, the initial state block needs
 #     `step÷2` time slots, of which only ``u_0`` is known.
 
-output_space0 = OutputSpace(uh0μ(μ))
-pred_uμ = solve(solver,op,input_space(μ),output_space0)
+pred_uμ = solve(solver,op,features(μ),uh0μ(μ),points)
 
-true_uμ = OutputSpace(RolloutData(uhμ,times,2)).values
+true_uμ = discretise(output(uhμ),points)
 rel_err(a,b) = sqrt(sum(abs2,a .- b)/sum(abs2,b))
 println("relative rollout error, first stage:  $(rel_err(pred_uμ.first_stage,true_uμ.first_stage))")
 println("relative rollout error, second stage: $(rel_err(pred_uμ.second_stage,true_uμ.second_stage))")
@@ -191,13 +185,3 @@ println("relative rollout error, second stage: $(rel_err(pred_uμ.second_stage,t
 #     has to learn a map close to the identity. A wider network, more epochs,
 #     or a residual formulation that predicts the increment
 #     ``\hat y = s + N(\ldots)``, as Brandstetter et al. do, help considerably.
-
-# ## 6. Visualisation
-#
-# For a transient solution, [`visualise`](@ref) writes one `.vtu` file per
-# time step, plus a `.pvd` collection that ParaView opens as a time series.
-# The fields are the true solution, the prediction and the error, for the
-# first test parameter by default (`param_id`).
-
-pred_uhμ = to_element(OutputSpace(uhμ),pred_uμ)
-visualise(dir,uhμ,pred_uhμ;variable_name="uh_gridap")

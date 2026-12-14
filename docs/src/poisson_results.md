@@ -18,9 +18,9 @@ the number of kernel layers.
 - **Operators**, all [`KernelNeuralModel`](@ref)s with `tanh` activations,
   trained on the ``H^1`` [`ProjectionLoss`](@ref):
   - **FE measure:** the integral kernel discretised by FE quadrature on the
-    mesh ([`FunctionSpace`](@ref));
+    mesh (mass-matrix weights);
   - **GNO:** the integral kernel discretised on a radius graph with radius
-    ``2h`` ([`GraphInducedSpace`](@ref));
+    ``2h`` (an [`InducedMeasure`](@ref) of a [`build_graph`](@ref) graph);
   - **FNO:** a spectral kernel keeping 12 Fourier modes ([`FourierStyle`](@ref)).
 - **Sweep:**
   - epochs ``\in \{200, 500, 1000\}``;
@@ -32,6 +32,13 @@ the number of kernel layers.
 - **Error measure:** the relative nodal ``\ell^2`` error
   ``\|u_h - \hat u_h\|/\|u_h\|`` on the test parameter, computed from the
   `.vtu` files written by [`visualise`](@ref).
+
+!!! note "Package version"
+    These runs predate the current interface (evaluation points, projections and
+    induced measures). The "FE measure" operator used the unnormalised FE mass
+    matrix on the free DoFs, and differs from today's measure induced by a
+    [`Projection`](@ref) (see [`ProjectionMeasure`](@ref)), which integrates with
+    the row-normalised mass matrix. The GNO and FNO setups are unchanged.
 
 !!! warning "How to read these numbers"
     Each configuration was trained once, with a single random seed, and

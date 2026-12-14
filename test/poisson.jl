@@ -106,7 +106,3 @@ end
   pred3_uhμ = interpolate(out_projection,pred3)
   visualise(dir,uhμ,pred3_uhμ;variable_name="uh_proj")
 end
-
-μ_diagnose = realisation(pspace;nparams=20,sampling=:uniform)
-uhμ_diagnose = solve(fesolver,feop,μ_diagnose)
-d = diagnose(solver3,op3,features(μ_diagnose),uhμ_diagnose,points)

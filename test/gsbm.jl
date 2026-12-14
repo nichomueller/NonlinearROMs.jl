@@ -184,6 +184,6 @@ projection_y = project(loss.loss_projection,output)
 projection_ŷ = project(loss.neural_loss_projection,ŷ)
 @assert size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
 projection_e = projection_ŷ .- projection_y
-rows,cols = loss.metadata.rows,loss.metadata.cols
-w = loss.metadata.vals
-NonlinearROMs._energy_mul(projection_e,rows,cols,w)
+# the norm is parametric: one matrix per sample
+w = NonlinearROMs.batch_values(loss,1:size(projection_e,3))
+NonlinearROMs._batch_mul(projection_e,loss.metadata,w)

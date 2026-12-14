@@ -135,8 +135,8 @@ block, and is trained on the loss
 ```
 summed over all clusters (the second term for `c ≥ 2` only), `sg` being a
 stop-gradient. For the first `warmup_epochs` epochs only the one-step term is
-trained. The trained operator is evaluated by `solve(solver,op,input_space,
-initial_output_space)`, which rolls the network out from the initial state (see
+trained. The trained operator is evaluated by `solve(solver,op,input,
+initial_output,points)`, which rolls the network out from the initial state (see
 [`rollout`](@ref)).
 """
 struct RolloutNeuralSolver{A<:NeuralModel} <: NeuralSolver
@@ -186,12 +186,12 @@ end
 """
     replace_measure(op::NeuralOperator,meas::InducedMeasure) -> NeuralOperator
 
-Returns `op` with every kernel's measure rebuilt on `space`, keeping the trained
+Returns `op` with every kernel's measure replaced by `meas`, keeping the trained
 parameters, states and normalisation: this is how a kernel operator trained on
-some point cloud(s) is evaluated on a new one. `space` must be of the same kind as
-the training one (graph-induced for a model trained on graphs, also when the
-training space is a [`MultipleSpaces`](@ref) of graphs, e.g. a moving geometry), and
-the inputs must then live on `get_coords(space)`.
+one point cloud is evaluated on another. `meas` must be of the same kind as the
+training one (a graph measure for a model trained on a graph, a projection measure
+for one trained through an FE space), and the inputs must then be discretised on
+the points `meas` was built from.
 """
 function replace_measure(op::NeuralOperator,meas::InducedMeasure)
   chain = replace_measure(op.chain,meas)

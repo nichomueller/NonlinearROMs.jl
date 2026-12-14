@@ -103,8 +103,8 @@ uhμ = solve(fesolver,feop,μ)
 # exactly, and make its Green function easy to read off afterwards.
 #
 # - **A complete graph.** ``G`` is non-local: every ``f(y)`` influences every
-#   ``u(x)``. A [`GraphInducedSpace`](@ref) with `radius=1.0`, the diameter of
-#   ``\Omega``, connects every pair of points.
+#   ``u(x)``. A radius graph ([`build_graph`](@ref)) with `radius=1.0`, the
+#   diameter of ``\Omega``, connects every pair of points.
 # - **Identity activations.** With `activation=identity` the lift, the kernel
 #   layer and the projection are all affine in ``f``, so the whole network is
 #   an affine map of ``f``, just like the exact solution operator.
@@ -115,24 +115,23 @@ uhμ = solve(fesolver,feop,μ)
 #   breaking the affinity in ``f``. The nonlinearity is needed, because an
 #   affine ``\kappa_\theta`` cannot reproduce the kink of ``G`` at ``x = y``.
 
-x = get_coords(test)
+points = EvaluationPoints(test)
+x = NonlinearROMs.get_points(points)
 features(μ) = FeatureBundle((fμ(μ),))
-input_space(μ) = InputSpace(x,features(μ))
-output_space = OutputSpace(uhμ_train)
 
-gspace = GraphInducedSpace(test;radius=1.0)
+graph = build_graph(points;radius=1.0)
 gmodel = KernelNeuralModel(
-  gspace;
+  InducedMeasure(graph);
   hidden_layers=(64,64),
   activation=identity,
   kernel_activation=tanh,
   formatter=DataFormatter(;pass_features=Val(false))
 )
 solver = NeuralSolver(gmodel;epochs=1000,print_every=100)
-op = neural_operator(solver,input_space(μ_train),output_space)
+op = neural_operator(solver,features(μ_train),uhμ_train,points)
 
-pred_uμ = solve(solver,op,input_space(μ))
-uμ = OutputSpace(uhμ).values
+pred_uμ = solve(solver,op,features(μ),points)
+uμ = discretise(uhμ,points)
 println("relative test error: $(norm(pred_uμ - uμ) / norm(uμ))")
 
 # ## 5. The network's discrete Green function
@@ -182,7 +181,7 @@ println("relative Green function error: $(norm(approx_values - values) / norm(va
 # complete graph every pair is an edge, so we can build the kernel's input as
 # `PlainMP` does: the source coordinate ``y``, the destination coordinate
 # ``x``, and the edge weight ``|x-y|``, normalised by the domain's diameter
-# exactly as in [`GraphInducedSpace`](@ref)'s constructor.
+# exactly as in [`build_graph`](@ref).
 
 x̃s = vec(inputs.coords[1,:,1])
 kernel_ps = op.parameters.layer_2.kernel

@@ -12,14 +12,19 @@ by [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl).
 Every per-point quantity is stored as a dense `(D,N,K)` array (`D` channels,
 `N` points, `K` samples).
 
-- An [`InputSpace`](@ref) evaluates the coordinates and a [`FeatureBundle`](@ref)
-  of `ParamFunction`s on a point set.
-- An [`OutputSpace`](@ref) evaluates the FE solution on the same points.
-- [`to_element`](@ref) turns a prediction back into an `FEFunction`.
+- [`EvaluationPoints`](@ref) are the points where every quantity is sampled:
+  the nodes of a conforming Lagrangian space ([`NodalPoints`](@ref)), or points
+  grouped by cell ([`CellPoints`](@ref)): the nodes of a DG space, the moment
+  nodes of a Raviart-Thomas or Nédélec space, or quadrature points.
+- [`discretise`](@ref) samples the coordinates, a [`FeatureBundle`](@ref) of
+  `ParamFunction`s, or an FE solution at the points.
+- A [`Projection`](@ref) maps point values to the DoFs of an FE space (nodal
+  interpolation, or moments), and [`interpolate`](@ref) turns a prediction back
+  into an `FEFunction`. A [`RieszProjection`](@ref) also carries the Gram matrix
+  of the space in the ``L^2`` or ``H^1`` norm. Projections compose with `∘`.
 
-Multi-field and multi-mesh problems are handled by combining several such
-spaces (see the [Stokes](stokes.md) and [moving Poisson](moving_poisson.md)
-tutorials).
+Multi-field problems are sampled on points that carry the DoFs of every field
+(see the [Stokes](stokes.md) tutorial).
 
 ## Models
 
@@ -37,9 +42,11 @@ non-local operator ``K_t`` is discretised:
 - an `IntegralStyle`, built from a discrete space, computes
   ``\int \kappa_\theta(x,y,\ldots)\,v(y)\,\mathrm dy`` against an
   [`InducedMeasure`](@ref):
-  - [`FunctionSpace`](@ref) uses FE quadrature (mass-matrix weights).
-  - [`GraphInducedSpace`](@ref) and [`MultiGraphInducedSpace`](@ref) use
-    message passing on a radius graph (GNO).
+  - the measure induced by a radius graph ([`build_graph`](@ref)) uses
+    message passing on the graph, with mean aggregation (GNO);
+  - the measure induced by a [`Projection`](@ref) onto a scalar FE space
+    integrates on the DoFs of that space, with the row-normalised mass matrix
+    (see [`ProjectionMeasure`](@ref)).
 - [`FourierStyle`](@ref) uses a spectral convolution with a truncated number of
   Fourier modes (FNO, see [`FourierKernel`](@ref)).
 
@@ -63,12 +70,15 @@ The resulting statistics are stored in the trained [`NeuralOperator`](@ref).
 
 [`NeuralSolver`](@ref) bundles the model with the loss, the optimiser, the
 learning-rate schedule and the number of epochs. The default loss is the MSE.
-[`ProjectionLoss`](@ref) instead measures the error in one of `GridapROMs`' norms
-(`ℓ2()`, `L2()`, `H1()`, or a `BlockNorm` for multi-field problems).
+[`ProjectionLoss`](@ref) instead projects the prediction and the reference onto an
+FE space, and measures their difference in the ``L^2`` or ``H^1`` norm of that
+space (single-field spaces only). For linear steady problems,
+[`PhysicsInformedLoss`](@ref) adds the Riesz-preconditioned FE residual of the
+prediction to a data loss.
 
 - [`neural_operator`](@ref) runs the offline phase: it fetches and normalises
   the data, then trains the network. It returns a [`NeuralOperator`](@ref).
-- `solve(solver,op,input_space)` runs the online phase.
+- `solve(solver,op,input,points)` runs the online phase.
 - [`replace_measure`](@ref) evaluates a trained kernel operator on a new point
   set or mesh.
 
@@ -79,12 +89,12 @@ and pushforward trick of Brandstetter et al.
 
 - [`RolloutData`](@ref) cuts the time steps into clusters, each split into two
   stages.
-- Evaluating it in an [`InputSpace`](@ref)/[`OutputSpace`](@ref) gives
+- Discretising it on [`EvaluationPoints`](@ref) gives
   [`TwoStageBuckets`](@ref).
 - A [`RolloutNeuralSolver`](@ref) trains the network to advance the state from
   one stage to the next, with a stop-gradient pushforward term that makes it
   robust to its own errors.
-- `solve(solver,op,input_space,initial_output_space)` rolls the network out
+- `solve(solver,op,input,initial_output,points)` rolls the network out
   from the initial condition (see [`rollout`](@ref)).
 
 The [heat equation tutorial](heat_equation.md) works through an example.

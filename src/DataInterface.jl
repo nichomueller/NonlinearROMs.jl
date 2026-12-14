@@ -162,7 +162,7 @@ clusters of `step` consecutive times, `steps[c]:steps[c+1]-1`; each cluster is
 split into two halves (stages) of `step÷2` time slots each. A trailing incomplete
 cluster is dropped, with a warning.
 
-Evaluated into an [`InputSpace`](@ref)/[`OutputSpace`](@ref), `RolloutData`
+Discretised on [`EvaluationPoints`](@ref) (see [`discretise`](@ref)), `RolloutData`
 produces [`TwoStageBuckets`](@ref): the time slots of a stage are stacked along
 the channel axis (slot-major), and the samples are ordered cluster by cluster,
 sample `(c-1)*np+ip` holding cluster `c` of parameter `ip`.

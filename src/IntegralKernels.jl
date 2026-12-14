@@ -218,10 +218,9 @@ linear term `W`, bias `b`, and nonlinearity `σ` are owned by this layer, not by
 `kernel`, since they're the same shape/role regardless of which non-local
 discretization `kernel` uses. Called as `l((carrier,v),ps,st)`: `v` feeds both
 the local `W v` term and `kernel` directly; `carrier` holds the per-sample
-`(x,a(x))` tensor (which may be wrapped in an internal `EdgeDataCache` in the
-returned tuple so downstream layers sharing the same formatter and measure reuse
-gathered edge inputs). Precomputed measure topology and weights are stored in
-`st.measure` so they are transferred once to `XDEV`.
+`(x,a(x))` tensor, returned unchanged so that the next layer receives it too. The
+measure (graph topology and weights) is stored in `kernel` itself, not in the
+states.
 
 `in_dims`/`out_dims` are the running hidden state's channel counts (`v_t`'s and
 `v_{t+1}`'s), sizing `W`/`b` -- **not** `kernel`'s own internal input width.

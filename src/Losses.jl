@@ -189,7 +189,7 @@ function ProjectionLoss(
     isa(proj,NoProjection) && continue
     @check _is_compatible(space,get_space(proj))
   end
-  metadata = assemble_extended_operator(style,space) |> traceable
+  metadata = build_extended_operator(style,space) |> traceable
   ProjectionLoss(loss_projection,neural_loss_projection,metadata)
 end
 
@@ -354,11 +354,12 @@ function _coo_mul(x,rows,cols,w,n)
   scatter(+,gather(x,cols) .* w,rows;dstsize=(1,size(x,2),n))
 end
 
-# values of the samples `index`, from size (n,nsamples) to size (1,K,n)
+# values common to all the samples, of size (1,1,n)
 function _select_samples(vals::AbstractVector,index)
-  TData.(vals)
+  TData.(reshape(vals,1,1,:))
 end
 
+# values of the samples `index`, from size (n,nsamples) to size (1,K,n)
 function _select_samples(vals::AbstractMatrix,index)
   TData.(reshape(permutedims(vals[:,index]),1,length(index),:))
 end
@@ -371,3 +372,12 @@ _is_compatible(f::SingleFieldFESpace,g::SingleFieldFESpace) = f === g
 _is_compatible(f::AbstractTrialFESpace,g::FESpace) = _is_compatible(get_fe_space(f),g)
 _is_compatible(f::FESpace,g::AbstractTrialFESpace) = _is_compatible(f,get_fe_space(g))
 _is_compatible(f::AbstractTrialFESpace,g::AbstractTrialFESpace) = _is_compatible(get_fe_space(f),get_fe_space(g))
+
+# (scale,shift) such that the denormalised data is `data .* scale .+ shift`, per channel
+for S in (NoRScore,NoZScore,NoMScore)
+  @eval _scale_and_shift(::$S) = ([one(TData)],[zero(TData)])
+end
+_scale_and_shift(score::MScore{<:Number}) = ([score.scale],[zero(score.scale)])
+_scale_and_shift(score::MScore) = (score.scale,zero(score.scale))
+_scale_and_shift(score::RScore) = (score.upper .- score.lower,score.lower)
+_scale_and_shift(score::ZScore) = (score.σ,score.μ)

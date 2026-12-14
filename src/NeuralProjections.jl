@@ -378,39 +378,44 @@ function Base.:∘(a::MulfiFieldLinearProjection,b::MulfiFieldLinearProjection)
 end
 
 """
-    struct RieszProjection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
+    struct RieszProjection{A<:LinearProjection,B<:AbstractArray,S} <: NeuralProjection
       projection::A
       riesz::B
+      style::S
     end
 
-L² projection onto an FE space `Va`. The data is only known at the evaluation points,
+Riesz projection onto an FE space `Va` in the norm `style` (`L2()` or `H1()`), whose
+Gram matrix `Ra` is stored in `riesz`. The data is only known at the evaluation points,
 so it is first interpolated onto an FE space `Vb` whose nodes belong to the points:
 
-- `RieszProjection(Va,points)` takes `Vb = Va`. The interpolant is already in `Va`, so its
-  L² projection is the interpolant itself, i.e. the same as `Projection(Va,points)`;
-- `RieszProjection(Va,points) ∘ Projection(Vb,points)` is the L² projection onto `Va` of
-  the interpolant in `Vb`: `Ma⁻¹ * C * Pb`, where `Ma` is the riesz matrix of `Va` and
-  `C[i,j] = ∫ ψᵃᵢ ψᵇⱼ`.
+- `RieszProjection(Va,points;style)` takes `Vb = Va`. The interpolant is already in `Va`,
+  so its projection is the interpolant itself, i.e. the same as `Projection(Va,points)`.
+  The riesz matrix is then only used as the norm of a loss (see [`ProjectionLoss`](@ref));
+- `RieszProjection(Va,points;style) ∘ Projection(Vb,points)` is the projection onto `Va`
+  of the interpolant in `Vb`: `Ra⁻¹ * Cab * Pb`, where `Cab[i,j] = (ψᵃᵢ,ψᵇⱼ)` is the inner
+  product associated with `style`.
 
-Dirichlet DoFs are treated as any other DoF: no boundary value is imposed. For a
-multi-field space there is one riesz matrix per field.
+With `lumped = true` (L² only) `Ra` is the row-sum lumped mass matrix. Dirichlet DoFs are
+treated as any other DoF: no boundary value is imposed. For a multi-field space there is
+one riesz matrix per field.
 """
-struct RieszProjection{A<:LinearProjection,B<:AbstractArray} <: NeuralProjection
+struct RieszProjection{A<:LinearProjection,B<:AbstractArray,S} <: NeuralProjection
   projection::A
   riesz::B
+  style::S
 end
 
 function RieszProjection(proj::LinearProjection;lumped=false,style=L2())
   space = get_space(proj)
-  R = lumped && style == L2() ? assemble_lumped_mass(space) : assemble_riesz(space;style)
-  RieszProjection(proj,R)
+  R = lumped && style == L2() ? build_lumped_mass(space) : build_operator(space;style)
+  RieszProjection(proj,R,style)
 end
 
 function RieszProjection(proj::MulfiFieldLinearProjection;lumped=false,style=L2())
   R = map(proj.space) do V
-    lumped && style == L2() ? assemble_lumped_mass(V) : assemble_riesz(V;style)
+    lumped && style == L2() ? build_lumped_mass(V) : build_operator(V;style)
   end
-  RieszProjection(proj,R)
+  RieszProjection(proj,R,style)
 end
 
 function RieszProjection(space::FESpace,points::EvaluationPoints;kwargs...)
@@ -421,10 +426,10 @@ end
 H1Projection(args...;kwargs...) = RieszProjection(args...;style=H1(),kwargs...)
 L2Projection(args...;kwargs...) = RieszProjection(args...;style=L2(),kwargs...)
 
-const MultiFieldRieszProjection{A<:MulfiFieldLinearProjection,B<:AbstractArray} = RieszProjection{A,B}
+const MultiFieldRieszProjection{A<:MulfiFieldLinearProjection,B<:AbstractArray,S} = RieszProjection{A,B,S}
 
 Base.length(a::MultiFieldRieszProjection) = length(a.projection)
-Base.getindex(a::MultiFieldRieszProjection,field::Int) = RieszProjection(a.projection[field],a.riesz[field])
+Base.getindex(a::MultiFieldRieszProjection,field::Int) = RieszProjection(a.projection[field],a.riesz[field],a.style)
 
 get_space(a::RieszProjection) = get_space(a.projection)
 get_points(a::RieszProjection) = get_points(a.projection)
@@ -436,7 +441,7 @@ interpolate(a::RieszProjection,data::AbstractData) = interpolate(a.projection,da
 
 function Base.:∘(a::RieszProjection,b::LinearProjection)
   Pb = get_projection(b) # ndofs_b x npoints_b
-  C = assemble_riesz(get_space(b),get_space(a)) # ndofs_a x ndofs_b
+  C = build_operator(get_space(b),get_space(a);style=a.style) # ndofs_a x ndofs_b
   change_basis = a.riesz \ Matrix(C) # ndofs_a x ndofs_b
 
   P = change_basis * Pb
@@ -665,13 +670,13 @@ function get_measure(U)
 end
 
 # row-sum lumping, exact on constants
-function assemble_lumped_mass(V::SingleFieldFESpace)
-  d = vec(sum(assemble_riesz(V,V,style=L2());dims=2))
+function build_lumped_mass(V::SingleFieldFESpace)
+  d = vec(sum(build_operator(V,V,style=L2());dims=2))
   @check all(d .> 0) "Row-sum lumping needs positive row sums (they vanish e.g. for P2 simplices)"
   spdiagm(d)
 end
 
-function assemble_riesz(U::SingleFieldFESpace,V::SingleFieldFESpace=U;style=L2())
+function build_operator(U::SingleFieldFESpace,V::SingleFieldFESpace=U;style=L2())
   @notimplementedif isa(V,SBMFESpace) "The riesz matrix of an SBMFESpace is parametric: use its background space"
   form = RBSteady.get_form(style,U,V)
   dc = form(get_trial_fe_basis(U),get_fe_basis(V))
@@ -695,15 +700,15 @@ function assemble_riesz(U::SingleFieldFESpace,V::SingleFieldFESpace=U;style=L2()
   sparse(I,J,W,num_dofs(V),num_dofs(U))
 end
 
-assemble_riesz(U::AbstractTrialFESpace,V::SingleFieldFESpace=U;kwargs...) = assemble_riesz(get_fe_space(U),V;kwargs...)
-assemble_riesz(U::SingleFieldFESpace,V::AbstractTrialFESpace;kwargs...) = assemble_riesz(U,get_fe_space(V);kwargs...)
-assemble_riesz(U::AbstractTrialFESpace,V::AbstractTrialFESpace;kwargs...) = assemble_riesz(get_fe_space(U),get_fe_space(V);kwargs...)
+build_operator(U::AbstractTrialFESpace,V::SingleFieldFESpace=U;kwargs...) = build_operator(get_fe_space(U),V;kwargs...)
+build_operator(U::SingleFieldFESpace,V::AbstractTrialFESpace;kwargs...) = build_operator(U,get_fe_space(V);kwargs...)
+build_operator(U::AbstractTrialFESpace,V::AbstractTrialFESpace;kwargs...) = build_operator(get_fe_space(U),get_fe_space(V);kwargs...)
 
-function assemble_extended_operator(style::AssembleOperator,op::ParamFEOperator)
-  assemble_extended_operator(style,get_test(op))
+function build_extended_operator(style::AssembleOperator,op::ParamFEOperator)
+  build_extended_operator(style,get_test(op))
 end
 
-function assemble_extended_operator(style::AssembleOperator,V::FESpace)
+function build_extended_operator(style::AssembleOperator,V::FESpace)
   A = RBSteady._assemble_operator(style,V,V)
   _extend(A,V)
 end

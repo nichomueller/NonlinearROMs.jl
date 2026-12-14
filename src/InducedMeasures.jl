@@ -118,15 +118,18 @@ DoFs of `V`:
 
 1. the inputs of `κ` and the hidden state `v` are projected onto `V`, one latent
    channel at a time (`P = projection.projection`: points → DoFs);
-2. the integral is assembled with the mass matrix `M_ij = ∫ φ_i φ_j` of `V`, i.e.
-   `(K v)_i = Σ_j M_ij κ(y_i,y_j,...) v_j`: `measure` is the graph of the nonzeros of
-   `M` (edge `j → i` with weight `M_ij`), the messages are multiplied by the edge
-   weights and summed (no mean aggregation), and the weights are not fed to `κ`;
+2. the integral is assembled with the row-normalised mass matrix `D⁻¹M` of `V`, where
+   `M_ij = ∫ φ_i φ_j` and `D = diag(Σ_j M_ij)`, i.e.
+   `(K v)_i = Σ_j (M_ij/D_ii) κ(y_i,y_j,...) v_j`: `measure` is the graph of the nonzeros
+   of `M` (edge `j → i` with weight `M_ij/D_ii`), the messages are multiplied by the edge
+   weights and summed, and the weights are not fed to `κ`;
 3. the result, defined on the DoFs, is evaluated back at the evaluation points
    (`evaluation`: DoFs → points).
 
-With `κ ≡ 1`, step 2 is `M v`. Note that `M` couples DoFs whose basis functions overlap,
-so the integral of step 2 is local (over the support of `φ_i`), not over `Ω`.
+With `κ ≡ 1`, step 2 is `D⁻¹M v`, a weighted average of `v` over the support of `φ_i`
+that reproduces constants: `M` only couples DoFs whose basis functions overlap, so the
+integral is local, not over `Ω`. The row sums must be positive (they are not, e.g., for
+P2 simplices).
 """
 struct ProjectionMeasure{A<:LinearProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
   projection::A
@@ -146,7 +149,7 @@ function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule
   """
   @check size(P,2) == num_points(projection.points) msg
   D = dimension(projection.points)
-  M = assemble_mass(projection.space)
+  M = build_operator(projection.space;style=L2())
   d = vec(sum(M;dims=2)) # rows are the destinations
   @check all(d .> 0) "Row-sum lumping needs positive row sums"
   graph = WeightedGraph{D}(TData.(Diagonal(inv.(d))*M))
