@@ -368,14 +368,19 @@ _num_samples(vals::AbstractVector) = nothing
 _num_samples(vals::AbstractMatrix) = size(vals,2)
 
 _is_compatible(f::FESpace,g::FESpace) = @notimplemented
-_is_compatible(f::SingleFieldFESpace,g::SingleFieldFESpace) = f === g 
-_is_compatible(f::AbstractTrialFESpace,g::FESpace) = _is_compatible(get_fe_space(f),g)
-_is_compatible(f::FESpace,g::AbstractTrialFESpace) = _is_compatible(f,get_fe_space(g))
-_is_compatible(f::AbstractTrialFESpace,g::AbstractTrialFESpace) = _is_compatible(get_fe_space(f),get_fe_space(g))
+_is_compatible(f::SingleFieldFESpace,g::SingleFieldFESpace) = f === g
+
+for T in (:AbstractTrialFESpace,:SBMFESpace)
+  @eval begin
+    _is_compatible(f::$T,g::SingleFieldFESpace) = _is_compatible(get_fe_space(f),g)
+    _is_compatible(f::SingleFieldFESpace,g::$T) = _is_compatible(f,get_fe_space(g))
+    _is_compatible(f::$T,g::$T) = _is_compatible(get_fe_space(f),get_fe_space(g))
+  end
+end
 
 # (scale,shift) such that the denormalised data is `data .* scale .+ shift`, per channel
-for S in (NoRScore,NoZScore,NoMScore)
-  @eval _scale_and_shift(::$S) = ([one(TData)],[zero(TData)])
+for T in (NoRScore,NoZScore,NoMScore)
+  @eval _scale_and_shift(::$T) = ([one(TData)],[zero(TData)])
 end
 _scale_and_shift(score::MScore{<:Number}) = ([score.scale],[zero(score.scale)])
 _scale_and_shift(score::MScore) = (score.scale,zero(score.scale))

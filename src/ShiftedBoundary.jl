@@ -292,6 +292,7 @@ FESpaces.num_dirichlet_tags(f::SBMFESpace) = num_dirichlet_tags(f.space)
 FESpaces.get_dirichlet_dof_tag(f::SBMFESpace) = get_dirichlet_dof_tag(f.space)
 FESpaces.get_dof_value_type(f::SBMFESpace) = get_dof_value_type(f.space)
 FESpaces.get_dirichlet_dof_values(f::SBMFESpace) = get_dirichlet_dof_values(f.space)
+FESpaces.get_fe_space(f::SBMFESpace) = get_fe_space(f.space)
 
 function FESpaces.scatter_free_and_dirichlet_values(
   f::SBMFESpace,

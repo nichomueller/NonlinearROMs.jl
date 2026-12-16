@@ -27,14 +27,6 @@ weight_min_value = 0.0
 weight_quad_degree = 20
 strategy = WeightStrategy(;weight_type=Standard(),geo,weight_min_value,weight_quad_degree)
 
-# all the boundary conditions are imposed weakly (as in test/test.jl), so that the
-# problem stays well posed when the circle cuts (or nearly cuts) the outer boundary:
-# u = 0 on outer walls (Nitsche, only on wall facets of uncut cells, α == 1)
-# u = 1 on immersed circle (GSBM: on the skeleton, and on the outer boundary
-#   facets of cut cells, 0 < α < 1)
-# ∂u/∂n = 0 on outlet (natural Neumann)
-u₀(μ) = x -> 0.0
-u₀ₚ(μ) = parameterise(u₀,μ)
 uB(μ) = x -> 1.0
 uBₚ(μ) = parameterise(uB,μ)
 
@@ -42,7 +34,7 @@ order = 2
 D = num_dims(Ω)
 reffe = ReferenceFE(lagrangian,Float64,order)
 V = TestFESpace(Ω,reffe,conformity=:H1)
-U = ParamTrialFESpace(V,u₀ₚ)
+U = ParamTrialFESpace(V)
 
 # Define measures
 degree = 2*order
@@ -129,11 +121,13 @@ uh = solve(fesolver,op,μ)
 
 # 1)
 
-# the points must contain the nodes of every space we interpolate onto (loss space
-# and U(μ), both of order `order`): with order-1 nodes, the edge-midpoint and
-# cell-centre DoFs of the order-2 spaces would get empty rows in the projections
-reffe_eval = ReferenceFE(lagrangian,Float64,order)
+# the features are evaluated at the nodes of an order-1 DG space. These do not contain
+# the edge-midpoint and cell-centre nodes of the order-2 spaces (loss space, U(μ)):
+# `Projection(V,points)` would leave those DoFs at zero. Every order-2 space is thus
+# reached through the integration space, evaluated at its own nodes (`nodes_V`)
+reffe_eval = ReferenceFE(lagrangian,Float64,order-1)
 space_eval = TestFESpace(Ω,reffe_eval,conformity=:L2)
+trial_eval = ParamTrialFESpace(space_eval)
 points = EvaluationPoints(space_eval)
 
 # 2)
@@ -150,40 +144,52 @@ meas = InducedMeasure(proj_int)
 # DoFs, so it is the loss space for every μ. α is read from the inputs of each batch
 # (feature 1 of `features`), so the batches can be shuffled
 
-space_loss = SBMFESpace(U(μ_train),α(μ_train))
+# the targets, sampled at `points`, are projected like the predictions: the loss
+# vanishes when the network reproduces the point values
+
+space_loss = SBMFESpace(trial_eval(μ_train),α(μ_train))
 proj_loss = Projection(space_loss,points)
-proj_loss_from_int = proj_loss ∘ proj_int
-loss = ProjectionLoss(proj_loss,proj_loss_from_int,space_loss;style=H1())
+loss = ProjectionLoss(proj_loss,proj_loss,space_loss;style=H1())
 
 # 5) 
 
-out_projection = Projection(U(μ),points)
+out_projection = Projection(U(μ),points) ∘ proj_int
 
 # neural operator workflow
 
 model = KernelNeuralModel(meas;hidden_layers=(16,16),activation=tanh)
 solver = NeuralSolver(model;epochs=1000,loss,print_every=50)
-op = neural_operator(solver,features(μ_train),uh_train,points)
-pred = solve(solver,op,features(μ),points)
+nop = neural_operator(solver,features(μ_train),uh_train,points)
+pred = solve(solver,nop,features(μ),points)
 
 pred_uh = NonlinearROMs.interpolate(out_projection,pred)
 dir = datadir("gsbm")
-visualise(dir,uh,pred_uh;variable_name="uh_gno_(16,16)")
+visualise(dir,uh,pred_uh;variable_name="uh_dg_(16,16)")
 
-# 
+# use a graph measure
 
-feats = features(μ_train)
-data,stats = NonlinearROMs.fetch_data_and_stats(solver,feats,uh_train,points)
-input,output = data
-targets = discretise(uh_train,points)
-out_data = NonlinearROMs.fetch_data(solver,targets)
-ŷ = copy(out_data)
-_ = ZScore(ŷ;normalise=true)
+graph = build_graph(points;radius=0.3)
+gmeas = InducedMeasure(graph)
+gmodel = KernelNeuralModel(gmeas;hidden_layers=(16,16),activation=tanh)
+gsolver = NeuralSolver(gmodel;epochs=1000,loss,print_every=50)
+gnop = neural_operator(gsolver,features(μ_train),uh_train,points)
+gpred = solve(gsolver,gnop,features(μ),points)
 
-projection_y = project(loss.loss_projection,output)
-projection_ŷ = project(loss.neural_loss_projection,ŷ)
-@assert size(projection_ŷ) == size(projection_y) "projected prediction of size $(size(projection_ŷ)) does not match the target of size $(size(y))"
-projection_e = projection_ŷ .- projection_y
-# the norm is parametric: one matrix per sample
-w = NonlinearROMs.batch_values(loss,1:size(projection_e,3))
-NonlinearROMs._batch_mul(projection_e,loss.metadata,w)
+gpred_uh = NonlinearROMs.interpolate(out_projection,gpred)
+visualise(dir,uh,gpred_uh;variable_name="uh_gno_(16,16)")
+
+# now use the physics-informed loss: the data loss above, plus the residual of `op`
+# (all its BCs are weak, so V has no Dirichlet DoFs) in the dual H1 norm of V. The
+# prediction reaches V through the integration space, as in the data loss
+
+pispace_loss = V
+piproj_loss = Projection(pispace_loss,points)
+
+# the residuals are stored per training sample: μ must be the training parameters
+piloss = PhysicsInformedLoss(op,loss,μ_train,piproj_loss;λ=1.0)
+pigsolver = NeuralSolver(gmodel;epochs=1000,loss=piloss,print_every=50,name="PI-GNO")
+pignop = neural_operator(pigsolver,features(μ_train),uh_train,points)
+pigpred = solve(pigsolver,pignop,features(μ),points)
+
+pigpred_uh = NonlinearROMs.interpolate(out_projection,pigpred)
+visualise(dir,uh,pigpred_uh;variable_name="uh_pigno_(16,16)")

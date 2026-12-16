@@ -52,7 +52,7 @@ function Arrays.evaluate!(cache,::IndicatorBasis{T},x::AbstractVector{<:Point}) 
   r
 end
 
-# fetches the column ids: matches the DoF nodes of a cell against the candidate
+# fetches the column ids: matches the dof nodes of a cell against the candidate
 # evaluation points `points[ids]`, returning the global (point,component) ids
 struct EvaluationPointsIds{T,A<:AbstractVector{<:Point},B<:AbstractVector{<:Integer},C<:Real} <: Map
   points::A
@@ -123,10 +123,8 @@ function build_projection(space::FESpace,points::EvaluationPoints)
   m = num_dofs(space)
   mf = num_free_dofs(space)
   n = num_points(points)*num_indep_components(_dof_type(celldofs))
-  # a DoF shared by several cells is evaluated by each of them; its row is taken from
-  # the first cell only. With NodalPoints the cells share the columns too, but with
-  # CellPoints (e.g. the face moments of Raviart-Thomas/Nédélec DoFs) every cell has
-  # its own copy of the points, and the rows would otherwise be summed over the cells
+  # a dof shared by several cells is evaluated by each of them; its row is taken from
+  # the first cell only
   owner = zeros(Int,m)
   I = Int[]
   J = Int[]
@@ -147,6 +145,10 @@ function build_projection(space::FESpace,points::EvaluationPoints)
       end
     end
   end
+
+  # a dof whose node is not among the points would be set to zero; check that this does not happen
+  nempty = m - length(unique(I))
+  @check iszero(nempty) "$nempty of the $m DoFs of the space have no evaluation point: the points must contain the dof nodes of the space"
 
   return sparse(I,J,V,m,n)
 end
@@ -266,7 +268,7 @@ get_dirichlet(a::NeuralProjection) = @abstractmethod
 project(a::NeuralProjection,data) = @notimplemented
 interpolate(a::NeuralProjection,data) = @notimplemented
 
-# point values, of size (D,N,K) → DoF values, of size (1,ndofs,K). In general the DoFs are
+# point values, of size (D,N,K) → dof values, of size (1,ndofs,K). In general the DoFs are
 # not grouped by component, so there is no channel dimension after the projection
 function project(a::NeuralProjection,data::AbstractData)
   D,N,K = size(data)
@@ -407,7 +409,7 @@ so it is first interpolated onto an FE space `Vb` whose nodes belong to the poin
   product associated with `style`.
 
 With `lumped = true` (L² only) `Ra` is the row-sum lumped mass matrix. Dirichlet DoFs are
-treated as any other DoF: no boundary value is imposed. For a multi-field space there is
+treated as any other dof: no boundary value is imposed. For a multi-field space there is
 one riesz matrix per field.
 """
 struct RieszProjection{A<:LinearProjection,B<:AbstractArray,S} <: NeuralProjection
@@ -695,27 +697,10 @@ function build_lumped_mass(V::SingleFieldFESpace)
 end
 
 function build_operator(U::SingleFieldFESpace,V::SingleFieldFESpace=U;style=L2())
-  @notimplementedif isa(V,SBMFESpace) "The riesz matrix of an SBMFESpace is parametric: use its background space"
   form = RBSteady.get_form(style,U,V)
-  dc = form(get_trial_fe_basis(U),get_fe_basis(V))
-  matdata = collect_cell_matrix(U,V,dc)
-  I,J,W = Int[],Int[],TData[]
-  for (cellvals,cellrows,cellcols) in zip(matdata...)
-    cachev = array_cache(cellvals)
-    cachei = array_cache(cellrows)
-    cachej = array_cache(cellcols)
-    for cell in eachindex(cellvals)
-      vals = getindex!(cachev,cellvals,cell)
-      rows = getindex!(cachei,cellrows,cell)
-      cols = getindex!(cachej,cellcols,cell)
-      for (j,col) in enumerate(cols), (i,row) in enumerate(rows)
-        push!(I,_to_mf_dof(row,num_free_dofs(V)))
-        push!(J,_to_mf_dof(col,num_free_dofs(U)))
-        push!(W,vals[i,j])
-      end
-    end
-  end
-  sparse(I,J,W,num_dofs(V),num_dofs(U))
+  assem = extended_assembler(SparseMatrixAssembler(U,V),U,V)
+  matdata = collect_extended_cell_matrix(form,U,V)
+  assemble_matrix(assem,matdata)
 end
 
 build_operator(U::AbstractTrialFESpace,V::SingleFieldFESpace=U;kwargs...) = build_operator(get_fe_space(U),V;kwargs...)
@@ -752,6 +737,31 @@ function FESpaces.SparseMatrixAssembler(
   SparseMatrixAssembler(mat,vec,U.space,V,strategy)
 end
 
+function extended_assembler(a::GenericSparseMatrixAssembler,U::FESpace,V::FESpace)
+  GenericSparseMatrixAssembler(
+    get_matrix_builder(a),
+    get_vector_builder(a),
+    Base.OneTo(num_dofs(V)),
+    Base.OneTo(num_dofs(U)),
+    FESpaces.get_assembly_strategy(a)
+  )
+end
+
+function collect_extended_cell_matrix(f,U::SingleFieldFESpace,V::SingleFieldFESpace)
+  v = get_fe_basis(V)
+  u = get_trial_fe_basis(U)
+  cellvals,_cellrows,_cellcols = collect_cell_matrix(U,V,f(u,v))
+  cellrows = map(r -> _extended_cell_dof_ids(r,V),_cellrows)
+  cellcols = map(c -> _extended_cell_dof_ids(c,U),_cellcols)
+  (cellvals,cellrows,cellcols)
+end
+
+function _extended_cell_dof_ids(cellids,V::SingleFieldFESpace)
+  nf = num_free_dofs(V)
+  k = GridapROMs.Extensions.BGCellDofIds(cellids,Base.OneTo(nf),nf+1:num_dofs(V))
+  lazy_map(k,1:length(cellids))
+end
+
 function _extend(A,V::SingleFieldFESpace)
   i,j,v = findnz(A)
   ne = num_dofs(V) - num_free_dofs(V)
@@ -767,6 +777,6 @@ function _extend(A::ParamSparseMatrix,V::SingleFieldFESpace)
   ne = num_dofs(V) - num_free_dofs(V)
   ie = vcat(i,num_free_dofs(V)+1:num_dofs(V))
   je = vcat(j,num_free_dofs(V)+1:num_dofs(V))
-  ve = vcat(v.data,fill(one(eltype(v)),ne,pl))
+  ve = vcat(v.data,fill(one(eltype2(v)),ne,pl))
   sparse(ie,je,ConsecutiveParamArray(ve),num_dofs(V),num_dofs(V))
 end
