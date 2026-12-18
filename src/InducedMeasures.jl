@@ -121,7 +121,7 @@ function integration(a::AbstractData,meas::GraphMeasure)
 end
 
 """
-    struct ProjectionMeasure{A<:NeuralProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
+    struct ProjectionMeasure{A<:NeuralProjection,B,C<:InducedMeasure} <: InducedMeasure
       projection::A
       evaluation::B
       measure::C
@@ -148,7 +148,7 @@ that reproduces constants: `M` only couples DoFs whose basis functions overlap, 
 integral is local, not over `Ω`. The row sums must be positive (they are not, e.g., for
 P2 simplices).
 """
-struct ProjectionMeasure{A<:NeuralProjection,B<:AbstractMatrix,C<:InducedMeasure} <: InducedMeasure
+struct ProjectionMeasure{A<:NeuralProjection,B,C<:InducedMeasure} <: InducedMeasure
   projection::A
   evaluation::B
   measure::C
@@ -172,7 +172,7 @@ function InducedMeasure(projection::LinearProjection,args...;message_rule=MPRule
   graph = WeightedGraph{D}(TData.(Diagonal(inv.(d))*M))
   measure = InducedMeasure(message_rule,graph;kwargs...)
   evaluation = build_evaluation(projection.space,projection.points)
-  ProjectionMeasure(traceable(projection),TData.(evaluation),measure)
+  ProjectionMeasure(traceable(projection),traceable(evaluation),measure)
 end
 
 get_message_rule(meas::ProjectionMeasure) = get_message_rule(meas.measure)

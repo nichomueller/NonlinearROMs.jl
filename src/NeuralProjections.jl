@@ -476,33 +476,37 @@ Base.:∘(a::RieszProjection,b::RieszProjection) = a ∘ b.projection
 Base.:∘(a::LinearProjection,b::RieszProjection) = a ∘ b.projection
 
 traceable(a) = @abstractmethod
-traceable(a::AbstractArray) = TData.(a)
+traceable(a::AbstractArray{<:Number}) = TData.(a)
 traceable(a::AbstractSparseMatrix) = TraceableSparseMatrix(a)
 traceable(a::ParamSparseMatrix) = TraceableSparseMatrix(a)
+traceable(a::AbstractVector{<:AbstractArray}) = map(traceable,a)
 
-struct TraceableSparseMatrix{A<:AbstractVector,B<:AbstractArray}
+traceable(a::NeuralProjection) = a 
+traceable(a::LinearProjection) = TraceableProjection(traceable(a.projection),traceable(a.dirichlet))
+traceable(a::RieszProjection) = traceable(a.projection)
+
+struct TraceableSparseMatrix{A<:AbstractVector,B<:AbstractArray} <: AbstractMatrix{TData}
   rows::A
   cols::A
   vals::B
+  m::Int
+  n::Int
 end
+
+Base.size(a::TraceableSparseMatrix) = (a.m,a.n)
+Base.getindex(a::TraceableSparseMatrix,i::Int,j::Int) = @notimplemented
 
 function TraceableSparseMatrix(a::SparseMatrixCSC)
   I,J,V = findnz(a)
-  TraceableSparseMatrix(I,J,TData.(V))
+  m,n = size(a)
+  TraceableSparseMatrix(I,J,TData.(V),m,n)
 end
 
 function TraceableSparseMatrix(a::ConsecutiveParamSparseMatrixCSC)
   I,J,V = findnz(a)
-  TraceableSparseMatrix(I,J,TData.(get_all_data(V)))
+  m,n = innersize(a)
+  TraceableSparseMatrix(I,J,TData.(get_all_data(V)),m,n)
 end
-
-traceable(a::NeuralProjection) = a 
-# in TData: the projections act on the data of the network
-traceable(a::LinearProjection) = TraceableProjection(_tdata(a.projection),_tdata(a.dirichlet))
-
-_tdata(a::AbstractArray{<:Number}) = TData.(a)
-_tdata(a::AbstractVector{<:AbstractArray}) = map(_tdata,a) # one array per field
-traceable(a::RieszProjection) = traceable(a.projection)
 
 # used for the losses
 
@@ -521,7 +525,17 @@ end
 get_projection(a::TraceableProjection) = a.projection
 get_dirichlet(a::TraceableProjection) = a.dirichlet
 
-_project(a::TraceableProjection,x) = a.projection * x
+_project(a::TraceableProjection,x) = a.projection*x
+
+function Base.:*(a::TraceableSparseMatrix,x::AbstractMatrix)
+  _row_vals(v::AbstractVector) = reshape(v,1,:)
+  _row_vals(v::AbstractMatrix) = permutedims(v,(2,1))
+  x′ = permutedims(x,(2,1))
+  y′ = gather(x′,a.cols) .* _row_vals(a.vals)
+  dstsize = (size(x,2),a.m)
+  y = scatter(+,y′,a.rows;dstsize)
+  permutedims(y,(2,1))
+end
 
 struct TraceableRieszProjection{A<:TraceableProjection,B} <: NeuralProjection
   projection::A

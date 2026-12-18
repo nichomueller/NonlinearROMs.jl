@@ -116,7 +116,7 @@ to_device(a) = a |> XDEV
 to_device(::Nothing) = nothing
 
 function to_device(a::TraceableSparseMatrix)
-  TraceableSparseMatrix(a.rows |> XDEV,a.cols |> XDEV,_to_device_values(a.vals))
+  TraceableSparseMatrix(a.rows |> XDEV,a.cols |> XDEV,_to_device_values(a.vals),a.m,a.n)
 end
 
 to_device(a::TraceableProjection) = TraceableProjection(to_device(a.projection),to_device(a.dirichlet))

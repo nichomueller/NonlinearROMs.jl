@@ -5,14 +5,14 @@ using Gridap
 using LinearAlgebra
 using NonlinearROMs
 
-# x-coordinate of the center ∈ (0.35,0.65)
-# y-coordinate of the center ∈ (0.35,0.65)
-# radius ∈ (0.1,0.25)
-pdomain = (0.35,0.65,0.35,0.65,0.1,0.25)
+# x-coordinate of the center ∈ (0.1,0.9)
+# y-coordinate of the center ∈ (0.1,0.9)
+# radius ∈ (0.1,0.3)
+pdomain = (0.1,0.9,0.1,0.9,0.1,0.3)
 pspace = ParamSpace(pdomain)
 
 domain = (0.0,1.0,0.0,1.0)
-n_cells = (10,10)
+n_cells = (50,50)
 model = CartesianDiscreteModel(domain,n_cells)
 Ω = Interior(model)
 Λ = Skeleton(Ω)
@@ -121,11 +121,11 @@ uh = solve(fesolver,op,μ)
 
 # 1)
 
-# the features are evaluated at the nodes of an order-1 DG space. These do not contain
-# the edge-midpoint and cell-centre nodes of the order-2 spaces (loss space, U(μ)):
-# `Projection(V,points)` would leave those DoFs at zero. Every order-2 space is thus
-# reached through the integration space, evaluated at its own nodes (`nodes_V`)
-reffe_eval = ReferenceFE(lagrangian,Float64,order-1)
+# the features are evaluated at the nodes of an order-2 DG space. These contain the
+# nodes of every order-2 space (loss space, U(μ), V), so the projected point values
+# can reproduce uh exactly: with order-1 points P·y is only the P1 interpolant of uh,
+# and the residual of `op` at the targets is ~1e5 instead of ~1e-7
+reffe_eval = ReferenceFE(lagrangian,Float64,order)
 space_eval = TestFESpace(Ω,reffe_eval,conformity=:L2)
 trial_eval = ParamTrialFESpace(space_eval)
 points = EvaluationPoints(space_eval)
@@ -153,7 +153,7 @@ loss = ProjectionLoss(proj_loss,proj_loss,space_loss;style=H1())
 
 # 5) 
 
-out_projection = Projection(U(μ),points) ∘ proj_int
+out_projection = Projection(U(μ),EvaluationPoints(V)) ∘ proj_int
 
 # neural operator workflow
 
@@ -183,10 +183,10 @@ visualise(dir,uh,gpred_uh;variable_name="uh_gno_(16,16)")
 # prediction reaches V through the integration space, as in the data loss
 
 pispace_loss = V
-piproj_loss = Projection(pispace_loss,points)
+piproj_loss = Projection(pispace_loss,EvaluationPoints(V)) ∘ proj_int
 
 # the residuals are stored per training sample: μ must be the training parameters
-piloss = PhysicsInformedLoss(op,loss,μ_train,piproj_loss;λ=1.0)
+piloss = PhysicsInformedLoss(op,loss,μ_train,piproj_loss;λ=0.1/γ)
 pigsolver = NeuralSolver(gmodel;epochs=1000,loss=piloss,print_every=50,name="PI-GNO")
 pignop = neural_operator(pigsolver,features(μ_train),uh_train,points)
 pigpred = solve(pigsolver,pignop,features(μ),points)
